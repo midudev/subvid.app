@@ -1,6 +1,5 @@
-// Runtime strings for the active locale are injected by Astro into
-// `window.__I18N__` in `src/components/Home.astro`.
-export const I18N: any = (globalThis as any).__I18N__ || {}
+// Filled from the localized session template before controllers are created.
+export const I18N: Record<string, any> = {}
 
 export function fmt(str: string, vars?: Record<string, unknown>): string {
   return String(str).replace(/\{(\w+)\}/g, (_, k) =>

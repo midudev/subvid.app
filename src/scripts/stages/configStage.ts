@@ -2,12 +2,14 @@ import { prettifyBytes } from "@/scripts/file.ts"
 import { langName } from "@/scripts/i18n.ts"
 import { ASR_MODEL, LANGS } from "@/scripts/languages.ts"
 import { createAudioService } from "@/scripts/media/audio.ts"
+import type { SpeechRun } from "@/scripts/media/speech.ts"
+import type { Waveform } from "@/scripts/waveform.ts"
 import type { Stage } from "@/scripts/stageManager.ts"
 import {
   normalizeLanguageCode,
   normalizeSegments,
 } from "@/scripts/subtitles.ts"
-import type { ui as appUi } from "@/scripts/ui.ts"
+import type { AppUi } from "@/scripts/ui.ts"
 
 type Segment = { start: number; end: number; text: string }
 type SegmentsByLang = Record<string, Segment[]>
@@ -22,18 +24,6 @@ type GeneratedState = {
   dualTrackLangs: string[]
 }
 
-type AudioJobResult = {
-  audio: Float32Array
-  audioSeconds: number
-}
-
-type AudioJob = {
-  key: string
-  promise: Promise<AudioJobResult>
-  result?: AudioJobResult
-  error?: unknown
-}
-
 type TranscriptionRequest = {
   file: File
   language: string
@@ -42,25 +32,23 @@ type TranscriptionRequest = {
 
 type TranscriptionJobResult = {
   output: any
-  audio: Float32Array
-  audioSeconds: number
+  runs: SpeechRun[]
+  waveform: Waveform
   chunksDone: number
 }
 
 type TranscriptionJob = {
   key: string
-  fileKey: string
   request: TranscriptionRequest
   promise: Promise<TranscriptionJobResult>
   result?: TranscriptionJobResult
   error?: unknown
-  settled: boolean
 }
 
 export type TranscriptPreview = { text: string; lang: string }
 
 type ConfigStageOptions = {
-  ui: typeof appUi
+  ui: AppUi
   tt: (path: string, vars?: Record<string, unknown>) => string
   downloads: any
   fetchWithProgress: (
@@ -79,7 +67,7 @@ type ConfigStageOptions = {
   selectedVideoFile: () => File | null
   isExporting: () => boolean
   setGeneratedState: (state: GeneratedState) => void
-  setWaveformAudio: (audio: Float32Array) => void
+  setWaveform: (waveform: Waveform) => void
   renderTabs: () => void
   renderSegments: () => void
   enableExports: (on: boolean) => void
@@ -105,7 +93,7 @@ export function createConfigStageController({
   selectedVideoFile,
   isExporting,
   setGeneratedState,
-  setWaveformAudio,
+  setWaveform,
   renderTabs,
   renderSegments,
   enableExports,
@@ -120,11 +108,11 @@ export function createConfigStageController({
   let progressRaf = 0
   let progressIndeterminate = false
   let lastProgressRounded = -1
-  let activeFileKey = ""
-  let audioJob: AudioJob | null = null
-  let audioProgressJobKey: string | null = null
-  let progressOwnerKey: string | null = null
-  let transcriptionQueue: Promise<unknown> = Promise.resolve()
+  let activeFile: File | null = null
+  let configAudio: Float32Array | null = null
+  let audioProgressJob: TranscriptionJob | null = null
+  let progressOwner: TranscriptionJob | null = null
+  let transcriptionQueue: Promise<void> = Promise.resolve()
   const transcriptionJobs = new Map<string, TranscriptionJob>()
 
   function setStatus(message: string, kind = "ok") {
@@ -178,73 +166,53 @@ export function createConfigStageController({
       const t = (now - start) / Math.max(1, expected)
       const eased = 1 - Math.exp(-1.6 * t)
       applyProgress(from + span * eased)
-      progressRaf = requestAnimationFrame(tick)
+      if (eased < 0.999) progressRaf = requestAnimationFrame(tick)
+      else progressRaf = 0
     }
     progressRaf = requestAnimationFrame(tick)
-  }
-
-  function fileKey(file: File) {
-    return [file.name, file.size, file.lastModified, file.type || "video"].join(":")
-  }
-
-  function selectedFileKey() {
-    const file = selectedVideoFile()
-    return file ? fileKey(file) : ""
-  }
-
-  function ensureFileSession(file: File) {
-    const key = fileKey(file)
-    if (activeFileKey !== key) {
-      resetTranscriptionCache()
-      activeFileKey = key
-    }
-    return key
   }
 
   function transcriptionKey(request: TranscriptionRequest) {
     const language = request.language || "auto"
     const detail = request.wordTimestamps ? "words" : "segments"
-    return `${fileKey(request.file)}:${language}:${detail}`
+    return `${language}:${detail}`
   }
 
-  function canUpdateJobProgress(jobKey: string | null) {
-    return !!jobKey && jobKey === progressOwnerKey && activeFileKey === selectedFileKey()
+  function canUpdateJobProgress(job: TranscriptionJob | null) {
+    return !!job && job === progressOwner && isCurrentJob(job)
   }
 
-  async function withAudioProgress(
-    jobKey: string,
-    run: () => Promise<AudioJobResult>,
-  ) {
-    audioProgressJobKey = jobKey
+  async function extractJobAudio(job: TranscriptionJob) {
+    audioProgressJob = job
     try {
-      return await run()
+      return await extractAudioBuffer(job.request.file)
     } finally {
-      if (audioProgressJobKey === jobKey) audioProgressJobKey = null
+      audioProgressJob = null
     }
   }
 
-  const { ensureFfmpeg, extractAudioBuffer, remuxAudioToAacLc } = createAudioService({
+  const { extractAudioBuffer, remuxAudioToAacLc } = createAudioService({
     tt,
     fetchWithProgress,
     updateDownloadStatus,
     setStatus: (message, kind) => {
-      if (canUpdateJobProgress(audioProgressJobKey)) setStatus(message, kind)
+      if (canUpdateJobProgress(audioProgressJob)) setStatus(message, kind)
     },
     setProgress: (percent) => {
-      if (canUpdateJobProgress(audioProgressJobKey)) setProgress(percent)
+      if (canUpdateJobProgress(audioProgressJob)) setProgress(percent)
     },
     applyProgress: (percent) => {
-      if (canUpdateJobProgress(audioProgressJobKey)) applyProgress(percent)
+      if (canUpdateJobProgress(audioProgressJob)) applyProgress(percent)
     },
     setIndeterminate: (on) => {
-      if (canUpdateJobProgress(audioProgressJobKey)) setIndeterminate(on)
+      if (canUpdateJobProgress(audioProgressJob)) setIndeterminate(on)
     },
     startProgressCreep: (from, ceiling, expected) => {
-      if (canUpdateJobProgress(audioProgressJobKey))
+      if (canUpdateJobProgress(audioProgressJob))
         startProgressCreep(from, ceiling, expected)
     },
     stopProgressCreep: () => {
-      if (canUpdateJobProgress(audioProgressJobKey)) stopProgressCreep()
+      if (canUpdateJobProgress(audioProgressJob)) stopProgressCreep()
     },
   })
 
@@ -288,66 +256,6 @@ export function createConfigStageController({
     await asrReadyPromise
   }
 
-  async function preloadAssetsInBackground() {
-    await Promise.allSettled([
-      // Warm the WebCodecs demuxer so audio extraction starts right away.
-      import("@/scripts/media/mediabunny.ts"),
-      prepareEditor(),
-      // Audio is decoded with WebCodecs; FFmpeg is only a fallback, so it's
-      // only preloaded where WebCodecs audio decoding is missing.
-      typeof AudioDecoder === "undefined" &&
-        ensureFfmpeg().catch((error) => {
-          console.error(error)
-          updateDownloadStatus("ffmpeg", "error")
-        }),
-      ensureRecognizer().catch((error) => {
-        console.error(error)
-        updateDownloadStatus("asr", "error")
-      }),
-    ])
-  }
-
-  async function hasCachedAsrModel() {
-    if (typeof caches === "undefined") return false
-    try {
-      const keys = await caches.keys()
-      for (const key of keys.filter((k) => /transformers/i.test(k))) {
-        const requests = await (await caches.open(key)).keys()
-        if (requests.some((request) => request.url.includes(ASR_MODEL)))
-          return true
-      }
-    } catch (error) {
-      console.warn("[preload] cache lookup failed", error)
-    }
-    return false
-  }
-
-  // The models weigh ~340 MB, so first-time visitors only start downloading
-  // once they show intent (hovering/focusing the dropzone or dragging a file).
-  // Returning visitors already have them cached and warm up when idle.
-  function schedulePreload() {
-    let started = false
-    const intentEvents = ["pointerenter", "focusin", "touchstart"]
-    const start = () => {
-      if (started) return
-      started = true
-      intentEvents.forEach((type) =>
-        ui.dropzone.removeEventListener(type, start),
-      )
-      window.removeEventListener("dragenter", start)
-      void preloadAssetsInBackground()
-    }
-    intentEvents.forEach((type) =>
-      ui.dropzone.addEventListener(type, start, { passive: true }),
-    )
-    window.addEventListener("dragenter", start)
-    void hasCachedAsrModel().then((cached) => {
-      if (!cached) return
-      if ("requestIdleCallback" in window) requestIdleCallback(start)
-      else setTimeout(start, 200)
-    })
-  }
-
   function requestFromCurrentOptions(file: File): TranscriptionRequest {
     return {
       file,
@@ -357,55 +265,46 @@ export function createConfigStageController({
   }
 
   function takeProgressOwnership(job: TranscriptionJob) {
-    progressOwnerKey = job.key
+    progressOwner = job
     ui.configProgress.hidden = false
     setIndeterminate(false)
   }
 
-  function getAudioJob(file: File, jobKey: string) {
-    const key = fileKey(file)
-    if (audioJob?.key === key && !audioJob.error) return audioJob
-
-    const job: AudioJob = {
-      key,
-      promise: withAudioProgress(jobKey, async () => {
-        const extractStartedAt = performance.now()
-        const audio = await extractAudioBuffer(file)
-        const audioSeconds = audio.length / 16000
-        logGeneration("audio:ready", {
-          audioSeconds: Math.round(audioSeconds),
-          samples: audio.length,
-          elapsedMs: Math.round(performance.now() - extractStartedAt),
-        })
-        return { audio, audioSeconds }
-      }),
-    }
-
-    job.promise.then(
-      (result) => {
-        job.result = result
-      },
-      (error) => {
-        job.error = error
-      },
-    )
-    audioJob = job
-    return job
+  function isCurrentJob(job: TranscriptionJob) {
+    return transcriptionJobs.get(job.key) === job && selectedVideoFile() === job.request.file
   }
 
   async function runTranscriptionJob(
     job: TranscriptionJob,
+    auto?: TranscriptionJob,
   ): Promise<TranscriptionJobResult> {
     const { file, language, wordTimestamps } = job.request
-    const { audio, audioSeconds } = await getAudioJob(file, job.key).promise
+    if (!isCurrentJob(job)) throw new Error("File changed")
 
-    if (canUpdateJobProgress(job.key)) {
+    // Auto-detection already forced this language for Whisper's decoder.
+    if (language && auto?.result?.output.language === language) return auto.result
+
+    // A sample click or direct upload can skip the hover preload.
+    const recognizerStartedAt = performance.now()
+    const cached = asrReady
+    const recognizerReady = ensureRecognizer()
+    recognizerReady.catch(() => {}) // Extraction may fail before we await it.
+    const audio = configAudio ?? (await extractJobAudio(job))
+    if (!isCurrentJob(job)) throw new Error("File changed")
+    const audioSeconds = audio.length / 16000
+    logGeneration("audio:ready", {
+      audioSeconds: Math.round(audioSeconds),
+      samples: audio.length,
+      elapsedMs: Math.round(performance.now() - recognizerStartedAt),
+    })
+
+    if (canUpdateJobProgress(job)) {
       setStatus(tt("steps.loadingSpeech"), "busy")
       startProgressCreep(38, 48, 8000)
     }
 
     const asrMonitor = setInterval(() => {
-      if (!canUpdateJobProgress(job.key)) return
+      if (!canUpdateJobProgress(job)) return
       const download = downloads.asr
       if (download.state === "downloading" && download.total) {
         stopProgressCreep()
@@ -420,17 +319,15 @@ export function createConfigStageController({
     }, 200)
 
     try {
-      const recognizerStartedAt = performance.now()
-      const cached = asrReady
-      logGeneration("recognizer:start", { cached })
-      await ensureRecognizer()
+      await recognizerReady
+      if (!isCurrentJob(job)) throw new Error("File changed")
       logGeneration("recognizer:ready", {
         cached,
         elapsedMs: Math.round(performance.now() - recognizerStartedAt),
       })
     } finally {
       clearInterval(asrMonitor)
-      if (canUpdateJobProgress(job.key)) {
+      if (canUpdateJobProgress(job)) {
         stopProgressCreep()
         setProgress(48)
       }
@@ -449,7 +346,7 @@ export function createConfigStageController({
       setStatus(tt("steps.transcribing"), "busy")
     }
 
-    if (canUpdateJobProgress(job.key)) {
+    if (canUpdateJobProgress(job)) {
       transcribeStatus()
       applyProgress(TR_START)
       startProgressCreep(TR_START, TR_START + chunkSpan, perChunkMs)
@@ -471,7 +368,7 @@ export function createConfigStageController({
       const floor = Math.min(TR_END, TR_START + chunksDone * chunkSpan)
       const ceiling = Math.min(TR_END, floor + chunkSpan)
 
-      if (canUpdateJobProgress(job.key)) {
+      if (canUpdateJobProgress(job)) {
         transcribeStatus()
         stopProgressCreep()
         applyProgress(floor)
@@ -486,57 +383,61 @@ export function createConfigStageController({
       })
     })
 
-    // The audio is transferred to the worker, so a WebGPU failure can't be
-    // replayed by the client: retry once here on the restarted WASM worker.
-    const runTranscription = () => {
-      const audioForWorker = audio.slice()
-      return transformersClient.call(
+    // Jobs run serially. Transfer ownership instead of keeping a second
+    // 230 MB per hour for the rare case where WebGPU needs a CPU retry.
+    configAudio = null
+    const runTranscription = (pcm: Float32Array) =>
+      transformersClient.call(
         "transcribe",
-        {
-          audio: audioForWorker,
-          language: language || null,
-          wordTimestamps,
-        },
-        [audioForWorker.buffer],
+        { audio: pcm, language: language || null, wordTimestamps },
+        [pcm.buffer],
       )
-    }
 
     try {
-      const output = await runTranscription().catch((error: unknown) => {
-        if (!(error as { retryOnCpu?: boolean })?.retryOnCpu) throw error
+      const result = await runTranscription(audio).catch(async (error: unknown) => {
+        if (!isCurrentJob(job) || !(error as { retryOnCpu?: boolean })?.retryOnCpu)
+          throw error
         logGeneration("transcription:retry-on-cpu")
-        return runTranscription()
+        const retryAudio = await extractAudioBuffer(file)
+        if (!isCurrentJob(job)) throw new Error("File changed")
+        return runTranscription(retryAudio)
       })
+      if (!isCurrentJob(job)) throw new Error("File changed")
+      configAudio = result.audio
+      const { output, waveform, runs } = result
       logGeneration("transcription:done", {
         chunks: chunksDone,
         elapsedMs: Math.round(performance.now() - transcribeStartedAt),
       })
-      if (canUpdateJobProgress(job.key)) {
+      if (canUpdateJobProgress(job)) {
         stopProgressCreep()
         setProgress(TR_END)
       }
-      return { output, audio, audioSeconds, chunksDone }
+      return { output, waveform, runs, chunksDone }
     } finally {
       transformersClient.setChunkHandler(null)
     }
   }
 
   function getOrCreateTranscriptionJob(request: TranscriptionRequest) {
-    const fileKeyValue = ensureFileSession(request.file)
+    if (activeFile !== request.file) {
+      resetTranscriptionCache()
+      activeFile = request.file
+    }
     const key = transcriptionKey(request)
+    const auto = transcriptionJobs.get(transcriptionKey({ ...request, language: "" }))
+    if (request.language && auto?.result?.output.language === request.language) return auto
     const existing = transcriptionJobs.get(key)
     if (existing && !existing.error) return existing
     if (existing?.error) transcriptionJobs.delete(key)
 
     const job = {
       key,
-      fileKey: fileKeyValue,
       request,
-      settled: false,
     } as TranscriptionJob
 
     job.promise = transcriptionQueue
-      .then(() => runTranscriptionJob(job))
+      .then(() => runTranscriptionJob(job, auto))
       .then(
         (result) => {
           job.result = result
@@ -547,21 +448,19 @@ export function createConfigStageController({
           throw error
         },
       )
-      .finally(() => {
-        job.settled = true
-      })
 
-    transcriptionQueue = job.promise.catch(() => {})
+    transcriptionQueue = job.promise.then(() => {}, () => {})
     transcriptionJobs.set(key, job)
     return job
   }
 
   function resetTranscriptionCache() {
+    ui.transcribeBtn.disabled = false
     onTranscriptPreview?.(null)
-    activeFileKey = ""
-    audioJob = null
-    audioProgressJobKey = null
-    progressOwnerKey = null
+    activeFile = null
+    configAudio = null
+    audioProgressJob = null
+    progressOwner = null
     transcriptionJobs.clear()
     transformersClient.setChunkHandler(null)
     stopProgressCreep()
@@ -569,8 +468,7 @@ export function createConfigStageController({
   }
 
   function startEarlyTranscription(file = selectedVideoFile()) {
-    if (!file || isExporting()) return
-    ensureFileSession(file)
+    if (!file || file !== selectedVideoFile() || isExporting()) return
     const job = getOrCreateTranscriptionJob({
       file,
       language: "",
@@ -583,7 +481,7 @@ export function createConfigStageController({
     }
     job.promise
       .then(({ output }) => {
-        if (!canUpdateJobProgress(job.key)) return
+        if (!canUpdateJobProgress(job)) return
         onTranscriptPreview?.({
           text: String(output?.text ?? ""),
           lang: normalizeLanguageCode(output?.language) || "",
@@ -592,8 +490,9 @@ export function createConfigStageController({
         ui.configProgress.hidden = true
       })
       .catch((error) => {
+        if (!isCurrentJob(job)) return
         console.warn("[generate] early transcription failed", error)
-        if (!canUpdateJobProgress(job.key)) return
+        if (!canUpdateJobProgress(job)) return
         setStatus(tt("videoLoaded"), "ok")
         setProgress(0)
         ui.configProgress.hidden = true
@@ -604,18 +503,18 @@ export function createConfigStageController({
     const file = selectedVideoFile()
     if (!file || isExporting()) return
 
-    ui.transcribeBtn.disabled = true
     ui.downloadVideoBtn.disabled = true
     ui.downloadSrtBtn.disabled = true
     ui.configError.hidden = true
     ui.configError.textContent = ""
     const request = requestFromCurrentOptions(file)
     const job = getOrCreateTranscriptionJob(request)
+    ui.transcribeBtn.disabled = true
     // The editor ships in its own chunk; a load failure surfaces below.
     const editorReady = prepareEditor()
     editorReady.catch(() => {})
     const hadVisibleProgress =
-      progressOwnerKey === job.key && !ui.configProgress.hidden
+      progressOwner === job && !ui.configProgress.hidden
     takeProgressOwnership(job)
     if (!job.result && !hadVisibleProgress) {
       setStatus(tt("steps.preparing"), "busy")
@@ -639,7 +538,10 @@ export function createConfigStageController({
           wordTimestamps: request.wordTimestamps,
         })
       }
-      const { output, audio, chunksDone } = await job.promise
+      const { output, waveform, runs, chunksDone } = await job.promise
+      if (!isCurrentJob(job)) return
+      // Release the PCM before a translation model can add to peak memory.
+      configAudio = null
       logGeneration("transcription:available", {
         cached: reusedTranscription,
         chunks: chunksDone,
@@ -660,8 +562,8 @@ export function createConfigStageController({
       const vh = ui.configVideo?.videoHeight || ui.video?.videoHeight || 0
       const aspectRatio = vw && vh ? vw / vh : 16 / 9
       const baseSegments = normalizeSegments(output, {
-        audio,
-        sampleRate: 16_000,
+        runs,
+        duration: waveform.duration,
         aspectRatio,
       })
       logGeneration("segments:ready", {
@@ -708,6 +610,7 @@ export function createConfigStageController({
             detectedLang,
             lang,
           )
+          if (!isCurrentJob(job)) return
           stopProgressCreep()
           logGeneration("translation:done", {
             sourceLang: detectedLang,
@@ -721,6 +624,7 @@ export function createConfigStageController({
       }
 
       await editorReady
+      if (!isCurrentJob(job)) return
       setGeneratedState({
         detectedLang,
         baseSegments,
@@ -730,7 +634,7 @@ export function createConfigStageController({
         dualTrackMode,
         dualTrackLangs: dualTrackMode ? [detectedLang, target] : [],
       })
-      setWaveformAudio(audio)
+      setWaveform(waveform)
       renderTabs()
       renderSegments()
       enableExports(true)
@@ -750,6 +654,8 @@ export function createConfigStageController({
         tracks: targets.length,
       })
     } catch (error: any) {
+      if (!isCurrentJob(job)) return
+      stopProgressCreep()
       console.error(error)
       console.warn("[generate] failed", {
         elapsedMs: Math.round(performance.now() - generationStartedAt),
@@ -762,7 +668,7 @@ export function createConfigStageController({
       ui.configError.hidden = false
       ui.configProgress.hidden = true
     } finally {
-      ui.transcribeBtn.disabled = false
+      if (isCurrentJob(job)) ui.transcribeBtn.disabled = false
     }
   }
 
@@ -791,8 +697,6 @@ export function createConfigStageController({
     startProgressCreep,
     stopProgressCreep,
     ensureRecognizer,
-    preloadAssetsInBackground,
-    schedulePreload,
     startEarlyTranscription,
     resetTranscriptionCache,
     generate,

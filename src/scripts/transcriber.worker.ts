@@ -12,6 +12,8 @@
 //   ← { id, type: "error", error }          // request failed
 
 import { env, pipeline, Tensor } from "@huggingface/transformers";
+import { speechRunsForAudio } from "./media/speech.ts";
+import { computeWaveform } from "./waveform.ts";
 import { LANGS } from "@/scripts/languages.ts";
 
 env.allowLocalModels = false;
@@ -151,7 +153,16 @@ self.onmessage = async (event: MessageEvent) => {
     } else if (type === "transcribe") {
       await loading;
       if (!recognizer) throw new Error("Whisper model is not loaded");
-      post({ id, type: "done", result: await transcribe(payload) });
+      const output = await transcribe(payload);
+      // Finish the full-buffer passes here, while the worker owns the PCM.
+      // Return it by transfer for a possible language change in config.
+      const { audio } = payload;
+      const runs = speechRunsForAudio(audio, 16_000);
+      const waveform = computeWaveform(audio, 16_000);
+      post(
+        { id, type: "done", result: { output, audio, runs, waveform } },
+        [audio.buffer, waveform.peaks.buffer],
+      );
     } else {
       post({ id, type: "error", error: `Unknown message type: ${type}` });
     }

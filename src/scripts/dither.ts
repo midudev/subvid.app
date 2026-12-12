@@ -41,7 +41,10 @@ export const INK = WORDS[0]
 
 // Nearest palette color for every 5-bit RGB cell, weighted towards green like
 // the eye. Built once: 32 768 entries.
-const NEAREST = (() => {
+// Usually only the worker renders. Skip the same lookup-table build on
+// the main thread unless the fallback actually draws a frame.
+let nearest: Uint8Array | undefined
+function buildPaletteLookup() {
   const table = new Uint8Array(LUT_SIZE ** 3)
   const step = 255 / (LUT_SIZE - 1)
   for (let r = 0; r < LUT_SIZE; r++) {
@@ -62,7 +65,7 @@ const NEAREST = (() => {
     }
   }
   return table
-})()
+}
 
 const LUT_MAX = LUT_SIZE - 1
 const LUT_SHIFT_R = LUT_BITS * 2
@@ -87,6 +90,7 @@ export function ditherInto(
   height: number,
   { gain = 1, lift = 0, grain = 0, reveal = 1 }: DitherOptions = {},
 ) {
+  const table = nearest ??= buildPaletteLookup()
   // xorshift32, seeded per call: the grain runs for every pixel of every
   // frame and only has to look random, at about half the cost of Math.random.
   let noise = (Math.random() * 4294967296) | 1
@@ -127,7 +131,7 @@ export function ditherInto(
       let b = Math.round(source[p + 2] * gainScale + offset)
       if (b < 0) b = 0
       else if (b > LUT_MAX) b = LUT_MAX
-      target[i] = WORDS[NEAREST[(r << LUT_SHIFT_R) | (g << LUT_BITS) | b]]
+      target[i] = WORDS[table[(r << LUT_SHIFT_R) | (g << LUT_BITS) | b]]
     }
   }
 }

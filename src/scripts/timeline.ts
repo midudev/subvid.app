@@ -1,5 +1,4 @@
 import { cutAt, type TimeRange } from "@/scripts/cuts.ts"
-import { $, $$ } from "@/scripts/dom.ts"
 import { findSegmentIndexAt, formatClock, wordsForDraggedBlock } from "@/scripts/subtitles.ts"
 import { peakBetween, type Waveform } from "@/scripts/waveform.ts"
 
@@ -91,6 +90,8 @@ export function createTimelineController(options: TimelineOptions) {
   let waveRaf = 0
   let waveColor = ""
   let lastClockText = ""
+  const blocksByLang = new Map<string, HTMLElement[]>()
+  let activeBlock: HTMLElement | undefined
 
   function escapeHtml(value: string) {
     return String(value)
@@ -150,8 +151,8 @@ export function createTimelineController(options: TimelineOptions) {
     return Math.min(start + 0.001, Math.max(start, end - 0.001))
   }
 
-  function tlTotalDuration() {
-    const segEnd = getTracks().reduce((max, track) => {
+  function tlTotalDuration(tracks = getTracks()) {
+    const segEnd = tracks.reduce((max, track) => {
       const last = track.segments[track.segments.length - 1]
       return Math.max(max, last?.end || 0)
     }, 0)
@@ -176,7 +177,7 @@ export function createTimelineController(options: TimelineOptions) {
   function renderTimeline() {
     if (!ui.timelineBlocks) return
     const tracks = getTracks()
-    const dur = tlTotalDuration()
+    const dur = tlTotalDuration(tracks)
     ui.timelineTrack.style.width = `${dur * tlPxPerSec}px`
     ui.timeline?.classList.toggle("is-multitrack", tracks.length > 1)
     const headerHeight = waveform ? TL_WAVE_TOP + TL_WAVE_H + 4 : TL_HEADER_H
@@ -190,7 +191,11 @@ export function createTimelineController(options: TimelineOptions) {
     renderRuler(dur)
 
     const fragment = document.createDocumentFragment()
+    blocksByLang.clear()
+    activeBlock = undefined
     tracks.forEach((track, trackIndex) => {
+      const blocks: HTMLElement[] = []
+      blocksByLang.set(track.lang, blocks)
       const row = document.createElement("div")
       row.className = "tl-track-row"
       row.dataset.lang = track.lang
@@ -226,6 +231,7 @@ export function createTimelineController(options: TimelineOptions) {
       <span class="tl-block-label">${escapeHtml(seg.text || "—")}</span>
       <span class="tl-handle tl-handle-r" data-edge="end"></span>
     `
+        blocks.push(block)
         row.appendChild(block)
       })
       fragment.appendChild(row)
@@ -233,29 +239,30 @@ export function createTimelineController(options: TimelineOptions) {
     ui.timelineBlocks.replaceChildren(fragment)
     renderCuts()
     drawWaveform()
-    updateTimelinePlayhead()
+    updateTimelinePlayhead(undefined, dur)
   }
 
   function updateTimelineZoom() {
     if (!ui.timelineBlocks) return
     const tracks = getTracks()
-    const dur = tlTotalDuration()
+    const dur = tlTotalDuration(tracks)
     ui.timelineTrack.style.width = `${dur * tlPxPerSec}px`
     renderRuler(dur)
 
-    const segmentsByLang = new Map(tracks.map((track) => [track.lang, track.segments]))
-    const blocks = ui.timelineBlocks.querySelectorAll<HTMLElement>(".tl-block")
-    for (let i = 0; i < blocks.length; i++) {
-      const block = blocks[i]
-      const seg = segmentsByLang.get(block.dataset.lang || "")?.[Number(block.dataset.index)]
-      if (!seg) continue
-      block.style.left = `${seg.start * tlPxPerSec}px`
-      block.style.width = `${Math.max(TL_MIN_DUR, seg.end - seg.start) * tlPxPerSec}px`
+    for (const track of tracks) {
+      const blocks = blocksByLang.get(track.lang)
+      if (!blocks) continue
+      track.segments.forEach((seg, index) => {
+        const block = blocks[index]
+        if (!block) return
+        block.style.left = `${seg.start * tlPxPerSec}px`
+        block.style.width = `${Math.max(TL_MIN_DUR, seg.end - seg.start) * tlPxPerSec}px`
+      })
     }
 
     renderCuts()
     scheduleDrawWaveform()
-    updateTimelinePlayhead()
+    updateTimelinePlayhead(undefined, dur)
   }
 
   function renderCuts() {
@@ -319,8 +326,8 @@ export function createTimelineController(options: TimelineOptions) {
   }
 
   function setWaveform(next: Waveform | null) {
+    // The following renderSegments draws the waveform along with the new tracks.
     waveform = next
-    renderTimeline()
   }
 
   function zoomTimeline(scale: number, anchorClientX?: number) {
@@ -364,13 +371,13 @@ export function createTimelineController(options: TimelineOptions) {
     zoomTimeline(2 ** (-clampedDelta / 500), event.clientX)
   }
 
-  function updateTimelinePlayhead(timeOverride?: number) {
+  function updateTimelinePlayhead(timeOverride?: number, duration = tlTotalDuration()) {
     if (!ui.timelinePlayhead) return
     const t = timeOverride ?? ui.video.currentTime ?? 0
     const x = t * tlPxPerSec
     ui.timelinePlayhead.style.transform = `translate3d(${x}px,0,0)`
     if (ui.tlClock) {
-      const nextClock = `${formatClock(t)} / ${formatClock(tlTotalDuration())}`
+      const nextClock = `${formatClock(t)} / ${formatClock(duration)}`
       if (nextClock !== lastClockText) {
         lastClockText = nextClock
         ui.tlClock.textContent = nextClock
@@ -388,15 +395,23 @@ export function createTimelineController(options: TimelineOptions) {
   }
 
   function setTimelineActive(idx: number, lang = activeTrackLang()) {
-    if (!ui.timelineBlocks) return
-    $$(".tl-block.is-active", ui.timelineBlocks).forEach((el) =>
-      el.classList.remove("is-active"),
-    )
-    if (idx >= 0) {
-      $(
-        `.tl-block[data-lang="${lang}"][data-index="${idx}"]`,
-        ui.timelineBlocks,
-      )?.classList.add("is-active")
+    const block = blocksByLang.get(lang)?.[idx]
+    if (activeBlock === block) return
+    activeBlock?.classList.remove("is-active")
+    block?.classList.add("is-active")
+    activeBlock = block
+  }
+
+  function updateBlockText(lang: string, indices: Iterable<number>) {
+    const blocks = blocksByLang.get(lang)
+    if (!blocks) return
+    const segments = segmentsForLang(lang)
+    for (const index of indices) {
+      const block = blocks[index]
+      if (!block) continue
+      const text = segments[index].text
+      block.classList.toggle("is-cut", !text.trim())
+      block.querySelector(".tl-block-label")!.textContent = text || "—"
     }
   }
 
@@ -508,16 +523,15 @@ export function createTimelineController(options: TimelineOptions) {
     const { block, moved, seg, index, lang, before } = tlDrag
     block.classList.remove("is-dragging")
     tlDrag = null
-    if (moved) pushHistory(before)
-    const segments = segmentsForLang(lang)
-    segments.sort((a, b) => a.start - b.start)
-    renderSegments()
-    enableExports(true)
-    if (!moved) {
+    if (moved) {
+      pushHistory(before)
+      segmentsForLang(lang).sort((a, b) => a.start - b.start)
+      renderSegments()
+      enableExports(true)
+    } else {
       activateTrack(lang)
       ui.video.currentTime = segmentSeekTime(seg)
-      const newIndex = segments.indexOf(seg)
-      highlightSegment(newIndex >= 0 ? newIndex : index, {
+      highlightSegment(index, {
         lang,
         scrollSidebar: true,
       })
@@ -551,7 +565,7 @@ export function createTimelineController(options: TimelineOptions) {
       reanchorPlayhead()
       predicted = cut.end
     }
-    updateCaption(Math.min(predicted, tlTotalDuration()))
+    updateCaption(predicted)
     playheadRaf = requestAnimationFrame(playheadLoop)
   }
 
@@ -617,11 +631,11 @@ export function createTimelineController(options: TimelineOptions) {
 
   function updateCaption(timeOverride?: number) {
     const frameOnly = typeof timeOverride === "number"
-    const current =
-      frameOnly ? timeOverride : ui.video.currentTime
-    updateTimelinePlayhead(current)
-    onPlaybackTime?.(current)
     const tracks = getTracks()
+    const duration = tlTotalDuration(tracks)
+    const current = frameOnly ? Math.min(timeOverride, duration) : ui.video.currentTime
+    updateTimelinePlayhead(current, duration)
+    onPlaybackTime?.(current)
     const editing = !!document.activeElement?.closest?.(".transcript")
     if (!tracks.length || !ui.video.duration) {
       renderCaptions?.([], current)
@@ -643,11 +657,11 @@ export function createTimelineController(options: TimelineOptions) {
         }
       })
       .filter((track) => track.text.trim())
-    const activeTrack =
-      tracks.find((track) => track.lang === activeLang) || tracks[0]
-    const idx = findSegmentIndexAt(activeTrack.segments, current)
     renderCaptions?.(captionTracks, current)
     if (!frameOnly) {
+      const activeTrack =
+        tracks.find((track) => track.lang === activeLang) || tracks[0]
+      const idx = findSegmentIndexAt(activeTrack.segments, current)
       highlightSegment(idx, {
         lang: activeTrack.lang,
         scrollSidebar: !editing,
@@ -700,7 +714,7 @@ export function createTimelineController(options: TimelineOptions) {
         startX: event.clientX,
         original: { ...seg },
         moved: false,
-        before: snapshotSegments(),
+        before: null,
       }
       block.setPointerCapture?.(event.pointerId)
       block.classList.add("is-dragging")
@@ -711,6 +725,7 @@ export function createTimelineController(options: TimelineOptions) {
       const dx = event.clientX - tlDrag.startX
       const dt = dx / tlPxPerSec
       if (!tlDrag.moved && Math.abs(dx) <= 3) return
+      if (!tlDrag.moved) tlDrag.before = snapshotSegments()
       tlDrag.moved = true
       const { seg, mode, original } = tlDrag
       const dur0 = original.end - original.start
@@ -822,6 +837,7 @@ export function createTimelineController(options: TimelineOptions) {
   return {
     renderTimeline,
     highlightSegment,
+    updateBlockText,
     updateCaption,
     updateTimelinePlayhead,
     setWaveform,

@@ -1,4 +1,8 @@
 ---
+import { Image } from "astro:assets"
+import space from "@/assets/demo/space.webp"
+import iss from "@/assets/demo/iss.webp"
+import orbit from "@/assets/demo/orbit.webp"
 import DropzoneIcon from "@/assets/svg/dropzone.svg"
 import Footer from "@/components/Footer.astro"
 import HomeDemo from "@/components/HomeDemo.astro"
@@ -10,9 +14,9 @@ const t = useTranslations(Astro.currentLocale)
 const titleWords = t.hero.title.split(" ")
 // One-click sample clips (public/demos): same order as `t.hero.samples`.
 const samples = [
-  { id: "space", lang: "EN", duration: "0:08" },
-  { id: "iss", lang: "ES", duration: "0:09" },
-  { id: "orbit", lang: "EN", duration: "0:09" },
+  { id: "space", poster: space, lang: "EN", duration: "0:08" },
+  { id: "iss", poster: iss, lang: "ES", duration: "0:09" },
+  { id: "orbit", poster: orbit, lang: "EN", duration: "0:09" },
 ]
 ---
 
@@ -41,6 +45,7 @@ const samples = [
       tabindex="0"
       data-default-label={t.hero.dropLabel}
       data-default-hint={t.hero.dropHint}
+      data-load-error={t.hero.loadError}
       data-unsupported-label={t.hero.dropUnsupportedLabel}
       data-unsupported-hint={t.hero.dropUnsupportedHint}
     >
@@ -68,11 +73,14 @@ const samples = [
                 data-sample={`/demos/${sample.id}.mp4`}
               >
                 <span class="sample-thumb">
-                  <img
-                    src={`/demos/${sample.id}.webp`}
+                  <Image
+                    src={sample.poster}
                     alt=""
-                    width="480"
-                    height="270"
+                    widths={[144, 192, 288, 384, 480]}
+                    sizes="(min-width: 960px) 137px, (min-width: 640px) 193px, calc((100vw - 60px) / 3)"
+                    format="webp"
+                    quality={82}
+                    loading="eager"
                     decoding="async"
                     fetchpriority="low"
                   />

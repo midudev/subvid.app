@@ -2,10 +2,10 @@ import { segmentsThroughCuts, type TimeRange } from "@/scripts/cuts.ts"
 import { baseFileName } from "@/scripts/file.ts"
 import type { Stage } from "@/scripts/stageManager.ts"
 import { buildSrt, type SubtitleSegment } from "@/scripts/subtitles.ts"
-import type { ui as appUi } from "@/scripts/ui.ts"
+import type { AppUi } from "@/scripts/ui.ts"
 
 type EditorStageOptions = {
-  ui: typeof appUi
+  ui: AppUi
   currentSegments: () => SubtitleSegment[]
   cutRanges: () => TimeRange[]
   activeLang: () => string

@@ -106,8 +106,9 @@ const wavePath = bars
         preserveAspectRatio="none"
         aria-hidden="true"
       >
-        <path class="demo-bars-base" d={wavePath} />
-        <path class="demo-bars--lit" d={wavePath} />
+        <defs><path id="demo-wave-path" d={wavePath} /></defs>
+        <use class="demo-bars-base" href="#demo-wave-path" />
+        <use class="demo-bars--lit" href="#demo-wave-path" />
       </svg>
     </div>
     <div class="demo-lane"><span class="demo-playhead"></span></div>
@@ -123,5 +124,16 @@ const wavePath = bars
   import { initHomeDemo } from "@/scripts/demo/homeDemo.ts"
 
   const root = document.querySelector<HTMLElement>("[data-demo]")
-  if (root) initHomeDemo(root)
+  if (root) {
+    // In the single-column layout the demo can be entirely below the fold.
+    if (matchMedia("(min-width: 960px)").matches) initHomeDemo(root)
+    else {
+      const observer = new IntersectionObserver(([entry]) => {
+        if (!entry.isIntersecting) return
+        observer.disconnect()
+        initHomeDemo(root)
+      }, { rootMargin: "48px" })
+      observer.observe(root)
+    }
+  }
 </script>

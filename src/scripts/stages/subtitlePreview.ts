@@ -1,9 +1,9 @@
 import { PREVIEW_SAMPLES } from "@/scripts/languages.ts"
 import type { TranscriptPreview } from "@/scripts/stages/configStage.ts"
-import type { ui as appUi } from "@/scripts/ui.ts"
+import type { AppUi } from "@/scripts/ui.ts"
 
 type SubtitlePreviewOptions = {
-  ui: typeof appUi
+  ui: AppUi
 }
 
 // Word-by-word pace of the preview, close to normal speech.

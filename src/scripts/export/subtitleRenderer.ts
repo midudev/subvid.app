@@ -103,7 +103,7 @@ function wrapWords(
   })
 
   if (line.length) lines.push({ words: line, width: lineWidth })
-  return lines
+  return { lines, spaceWidth }
 }
 
 function renderTracks(segments: any[]) {
@@ -165,9 +165,9 @@ function layoutSubtitleBox(
   const padY = fontSize * 0.3
   const maxBlockW = w * CAPTION_MAX_WIDTH_RATIO
   const maxTextW = Math.max(fontSize, maxBlockW - padX * 2)
-  const wordLines = wordHighlight
+  const { lines: wordLines, spaceWidth } = wordHighlight
     ? wrapWords(ctx, estimatedWordsForSegment(seg), maxTextW)
-    : []
+    : { lines: [], spaceWidth: 0 }
   const textLines = wordHighlight
     ? wordLines.map((line) => line.words.map((word) => word.text).join(" "))
     : wrapText(ctx as CanvasRenderingContext2D, text.trim(), maxTextW)
@@ -189,6 +189,7 @@ function layoutSubtitleBox(
     padX,
     padY,
     wordHighlight,
+    spaceWidth,
     wordLines,
     textLines,
     blockH,
@@ -237,6 +238,7 @@ function drawSubtitleBox(
     padX,
     padY,
     wordHighlight,
+    spaceWidth,
     wordLines,
     textLines,
     blockW,
@@ -273,6 +275,7 @@ function drawSubtitleBox(
       drawHighlightedWords(
         ctx,
         wordLines[lineIndex],
+        spaceWidth,
         align,
         textX,
         x,
@@ -316,6 +319,7 @@ function drawHighlightedWords(
         width: number
       }
     | undefined,
+  spaceWidth: number,
   align: "left" | "right" | "center",
   textX: number,
   centerX: number,
@@ -328,7 +332,6 @@ function drawHighlightedWords(
 ) {
   if (!line?.words.length) return
 
-  const spaceWidth = ctx.measureText(" ").width
   let cursor =
     align === "left"
       ? textX
@@ -365,32 +368,43 @@ function drawHighlightedWords(
   ctx.textAlign = align
 }
 
-export function drawSubtitlesAt(
-  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
-  time: number,
-  w: number,
-  h: number,
-  segments: any[],
-) {
-  const boxes = renderTracks(segments)
-    .map((track) => {
-      const seg = track.segments[findSegmentIndexAt(track.segments, time, true)]
-      return seg
-        ? layoutSubtitleBox(ctx, seg, track.role || "default", track.lang || "", w, h)
-        : null
-    })
-    .filter((box): box is SubtitleBoxLayout => !!box)
-  const tops = stackSubtitleBoxes(boxes, h)
-  boxes.forEach((box) => drawSubtitleBox(ctx, box, tops.get(box) || 0, time, w))
-}
+// An export has a fixed style and canvas. Keep just the current layout per
+// track. Word highlights still use each frame's timestamp, including seeks.
+export function createSubtitleRenderer(segments: any[]) {
+  const tracks = renderTracks(segments).map((track) => ({
+    track,
+    index: -1,
+    box: null as SubtitleBoxLayout | null,
+  }))
+  let width = 0
+  let height = 0
+  let boxes: SubtitleBoxLayout[] = []
+  let tops = new Map<SubtitleBoxLayout, number>()
 
-export function drawFrame(
-  ctx: CanvasRenderingContext2D,
-  video: HTMLVideoElement,
-  w: number,
-  h: number,
-  segments: any[],
-) {
-  ctx.drawImage(video, 0, 0, w, h)
-  drawSubtitlesAt(ctx, video.currentTime, w, h, segments)
+  return function drawSubtitlesAt(
+    ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+    time: number,
+    w: number,
+    h: number,
+  ) {
+    const resized = width !== w || height !== h
+    let changed = resized
+    for (const entry of tracks) {
+      const { track } = entry
+      const index = findSegmentIndexAt(track.segments, time, true)
+      if (!resized && entry.index === index) continue
+      changed = true
+      entry.index = index
+      entry.box = index < 0 ? null : layoutSubtitleBox(
+        ctx, track.segments[index], track.role || "default", track.lang || "", w, h,
+      )
+    }
+    if (changed) {
+      width = w
+      height = h
+      boxes = tracks.map(({ box }) => box).filter((box): box is SubtitleBoxLayout => !!box)
+      tops = stackSubtitleBoxes(boxes, h)
+    }
+    for (const box of boxes) drawSubtitleBox(ctx, box, tops.get(box) || 0, time, w)
+  }
 }

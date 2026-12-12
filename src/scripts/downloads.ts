@@ -123,8 +123,9 @@ export function createDownloadsController({
   ) {
     const item = downloads[key]
     const response = await fetch(url)
-    if (!response.ok || !response.body) {
-      const blob = await (await fetch(url)).blob()
+    if (!response.ok) throw new Error(`Download failed: ${response.status}`)
+    if (!response.body) {
+      const blob = await response.blob()
       return URL.createObjectURL(new Blob([blob], { type: mimeType }))
     }
     const headerTotal = Number(response.headers.get("content-length")) || 0
@@ -326,8 +327,10 @@ export function createDownloadsController({
         : liveCount && overall < 100
           ? `${tt("downloads.downloadInProgress")} · ${Math.round(overall)}%`
           : tt("downloads.preparingModels")
-    ui.downloadsLabel.textContent = labelText
-    ui.statusDock?.classList.toggle("is-idle", tracked.length === 0)
+    if (tracked.length) {
+      ui.downloadsLabel.textContent = labelText
+      ui.statusDock.classList.remove("is-idle")
+    }
     ui.downloadsLabel.dataset.state = allReady
       ? "ready"
       : hasError
@@ -355,7 +358,7 @@ export function createDownloadsController({
             const res = await cache.match(req)
             if (!res) return 0
             const len = Number(res.headers.get("content-length"))
-            return len || (await res.clone().blob()).size
+            return len || (await res.blob()).size
           }),
         )
         for (const size of sizes) total += size
@@ -421,6 +424,9 @@ export function createDownloadsController({
     cachedModelsBytes = 0
     btn.textContent = clearModelsLabel()
     btn.disabled = true
+    if (deleted && !Object.values(downloads).some((item: any) => item.state !== "pending")) {
+      ui.downloadsLabel.textContent = ""
+    }
     if (ui.clearModelsNote) {
       ui.clearModelsNote.hidden = false
       ui.clearModelsNote.textContent = deleted

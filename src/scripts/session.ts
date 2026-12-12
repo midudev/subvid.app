@@ -11,43 +11,37 @@ import type {
 } from "@/scripts/editor.ts";
 import type { createVideoExporter } from "@/scripts/export/videoExport.ts";
 import { createExportModal } from "@/scripts/export/exportModal.ts";
-import { baseFileName } from "@/scripts/file.ts";
+import { baseFileName, prettifyBytes } from "@/scripts/file.ts";
 import { I18N, langName, tt } from "@/scripts/i18n.ts";
-import type { Stage } from "@/scripts/stageManager.ts";
+import { createStageManager } from "@/scripts/stageManager.ts";
 import { createConfigStageController } from "@/scripts/stages/configStage.ts";
 import { createSubtitlePreview } from "@/scripts/stages/subtitlePreview.ts";
 import { createTransformersClient } from "@/scripts/transformersClient.ts";
 import type { createTranslationService } from "@/scripts/translation.ts";
-import type { ui as appUi } from "@/scripts/ui.ts";
+import { createUi } from "@/scripts/ui.ts";
+import { hasBuiltInTranslationSupport } from "@/scripts/builtInSupport.ts";
+import { createDownloadsController } from "@/scripts/downloads.ts";
 
-type SessionOptions = {
-  ui: typeof appUi;
-  setStage: (stage: Stage) => void;
-  downloads: any;
-  renderDownloads: () => void;
-  updateDownloadStatus: (key: string, state: string) => void;
-  makeTransformersTracker: (key: string) => (payload: unknown) => void;
-  fetchWithProgress: (
-    url: string,
-    key: string,
-    mimeType: string,
-    fallbackTotal?: number,
-  ) => Promise<string>;
-};
-
-export function createAppSession({
-  ui,
-  setStage,
-  downloads,
-  renderDownloads,
-  updateDownloadStatus,
-  makeTransformersTracker,
-  fetchWithProgress,
-}: SessionOptions) {
+export function createAppSession(messages: Record<string, unknown>) {
+  Object.assign(I18N, messages);
+  const ui = createUi();
+  const { setStage } = createStageManager({ ui });
+  const {
+    downloads,
+    renderDownloads,
+    updateDownloadStatus,
+    makeTransformersTracker,
+    fetchWithProgress,
+    refreshClearModelsUI,
+    clearLocalModels,
+  } = createDownloadsController({
+    ui,
+    tt,
+    prettifyBytes,
+    hasBuiltInTranslationSupport,
+  });
   let selectedVideoFile: File | null = null;
   let exporting = false;
-  // Held only until the editor chunk loads and computes peaks, then released.
-  let pendingWaveformAudio: Float32Array | null = null;
   const state: AppState = {
     detectedLang: "",
     baseSegments: [],
@@ -92,10 +86,6 @@ export function createAppSession({
           setStage,
           onExportsEnabled: warmVideoExporter,
         });
-        if (pendingWaveformAudio) {
-          editor.setWaveformAudio(pendingWaveformAudio);
-          pendingWaveformAudio = null;
-        }
         return editor;
       })
       .catch((error) => {
@@ -246,8 +236,13 @@ export function createAppSession({
     state.dualTrackMode = false;
     state.dualTrackLangs = [];
     state.trackStates = {};
-    pendingWaveformAudio = null;
-    editor?.setWaveformAudio(null);
+    editor?.setWaveform(null);
+    ui.langTabs.innerHTML = "";
+    editor?.setLangAddStatus("");
+    editor?.populateAddLang();
+    editor?.renderSegments();
+    enableExports(false);
+    editor?.resetHistory();
   }
 
   function enableExports(on: boolean) {
@@ -274,14 +269,7 @@ export function createAppSession({
       editor?.enableWordAnimationForAll();
       editor?.syncActiveCaptionStyle();
     },
-    setWaveformAudio: (audio) => {
-      if (editor) {
-        editor.setWaveformAudio(audio);
-        pendingWaveformAudio = null;
-      } else {
-        pendingWaveformAudio = audio;
-      }
-    },
+    setWaveform: (waveform) => editor?.setWaveform(waveform),
     renderTabs: () => editor?.renderTabs(),
     renderSegments: () => editor?.renderSegments(),
     enableExports,
@@ -321,29 +309,89 @@ export function createAppSession({
     if (e.key === "Escape" && !ui.exportModal.hidden) closeExportModal();
   });
 
-  return {
-    isExporting: () => exporting,
-    setSelectedVideoFile: (file: File | null) => {
-      selectedVideoFile = file;
-    },
-    resetEditorState,
-    setLangAddStatus: (message: string, kind?: string) =>
-      editor?.setLangAddStatus(message, kind),
-    populateAddLang: () => editor?.populateAddLang(),
-    renderSegments: () => editor?.renderSegments(),
-    enableExports,
-    resetHistory: () => editor?.resetHistory(),
-    setStatus: configStageController.setStatus,
-    setProgress: configStageController.setProgress,
-    preloadAssetsInBackground: configStageController.preloadAssetsInBackground,
-    startEarlyTranscription: (file: File) => {
-      void loadPreviewReader();
-      configStageController.startEarlyTranscription(file);
-    },
-    resetTranscriptionCache: () =>
-      configStageController.resetTranscriptionCache(),
-    generate: () => configStageController.generate(),
-  };
+  let videoObjectUrl = "";
+
+  function openFile(file: File, isAudio: boolean) {
+    configStageController.resetTranscriptionCache();
+
+    if (videoObjectUrl) URL.revokeObjectURL(videoObjectUrl);
+
+    videoObjectUrl = URL.createObjectURL(file);
+    selectedVideoFile = file;
+    ui.video.src = videoObjectUrl;
+    ui.video.load();
+    if (isAudio) ui.configVideo.removeAttribute("src");
+    else ui.configVideo.src = videoObjectUrl;
+    ui.configVideo.load();
+
+    // Hide video elements and export options for audio-only files
+    // Keep preview containers visible so subtitles can be displayed
+    if (isAudio) {
+      ui.configPreview.style.display = "none";
+      ui.video.style.display = "none"; // Hide video element but keep container
+      ui.downloadVideoBtn.style.display = "none";
+      ui.exportFormat.closest("label")?.setAttribute("style", "display: none");
+      ui.exportQuality.closest("label")?.setAttribute("style", "display: none");
+    } else {
+      ui.configPreview.style.display = "";
+      ui.video.style.display = "";
+      ui.downloadVideoBtn.style.display = "";
+      ui.exportFormat.closest("label")?.removeAttribute("style");
+      ui.exportQuality.closest("label")?.removeAttribute("style");
+    }
+
+    resetEditorState();
+
+    ui.outputLang.value = "same";
+    ui.inputLang.value = "";
+    ui.wordAnimation.checked = true;
+
+    const metaText = `${file.name} · ${prettifyBytes(file.size)}`;
+    ui.meta.textContent = metaText;
+    ui.configMeta.textContent = metaText;
+    configStageController.setStatus(tt("videoLoaded"), "ok");
+    configStageController.setProgress(0);
+    ui.configProgress.hidden = true;
+    ui.configError.hidden = true;
+    ui.configError.textContent = "";
+    setStage("config");
+    if (!isAudio) void loadPreviewReader();
+    configStageController.startEarlyTranscription(file);
+  }
+
+  function resetFlow() {
+    if (exporting) return;
+
+    if (videoObjectUrl) {
+      URL.revokeObjectURL(videoObjectUrl);
+      videoObjectUrl = "";
+    }
+
+    selectedVideoFile = null;
+    configStageController.resetTranscriptionCache();
+    resetEditorState();
+    ui.caption.textContent = "";
+    ui.video.removeAttribute("src");
+    ui.video.load();
+    ui.configVideo.removeAttribute("src");
+    ui.configVideo.load();
+    setStage("upload");
+  }
+
+  ui.configBackBtn.addEventListener("click", resetFlow);
+  function toggleDownloads() {
+    const opening = ui.downloadsPanel.hidden;
+    ui.downloadsPanel.hidden = !opening;
+    // The panel header already shows the status, so drop the dock label while open.
+    ui.statusDock?.classList.toggle("panel-open", opening);
+    if (opening) {
+      renderDownloads();
+      refreshClearModelsUI();
+    }
+  }
+  ui.clearModelsBtn?.addEventListener("click", clearLocalModels);
+
+  return { openFile, toggleDownloads, generate: configStageController.generate };
 }
 
 export type AppSession = ReturnType<typeof createAppSession>;

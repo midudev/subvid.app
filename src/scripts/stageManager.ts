@@ -1,9 +1,9 @@
-import type { ui as appUi } from "@/scripts/ui.ts"
+import type { AppUi } from "@/scripts/ui.ts"
 
 export type Stage = "upload" | "config" | "editor"
 
 type StageManagerOptions = {
-  ui: typeof appUi
+  ui: AppUi
 }
 
 export function createStageManager({ ui }: StageManagerOptions) {

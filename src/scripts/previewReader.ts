@@ -41,6 +41,8 @@ export function createPreviewReader({
   let worker: Worker | null = null
   let workerFailed = false
   let inFlight = false
+  let sampledFrame = ""
+  let source: Uint8ClampedArray | null = null
   let ctx: CanvasRenderingContext2D | null = null
   let sampler: HTMLCanvasElement | null = null
   let samplerCtx: CanvasRenderingContext2D | null = null
@@ -77,6 +79,7 @@ export function createPreviewReader({
     inFlight = false
     worker.terminate()
     worker = null
+    sampledFrame = ""
     ctx = null
     replaceCanvas()
     ensureMainThread()
@@ -110,6 +113,7 @@ export function createPreviewReader({
     if (!worker) return
     worker.terminate()
     worker = null
+    sampledFrame = ""
     inFlight = false
     // A transferred canvas can't be transferred again if reading restarts later.
     replaceCanvas()
@@ -119,6 +123,7 @@ export function createPreviewReader({
     const nextWidth = Math.max(64, Math.round(preview.clientWidth / CELL))
     const nextHeight = Math.max(36, Math.round(preview.clientHeight / CELL))
     if (nextWidth === width && nextHeight === height) return
+    sampledFrame = ""
     width = nextWidth
     height = nextHeight
     if (worker) {
@@ -134,6 +139,9 @@ export function createPreviewReader({
   function render(grain = 0) {
     if (!width || !height) return
     if (video.readyState < 2 || !video.videoWidth) return
+    // Config normally shows a paused video. Only the grain changes on
+    // each tick, so sample the source once per frame and canvas size.
+    const frame = `${video.currentSrc}:${video.currentTime}:${width}:${height}`
     // Same box as the video's `object-fit: contain`.
     const scale = Math.min(width / video.videoWidth, height / video.videoHeight)
     const dw = video.videoWidth * scale
@@ -147,6 +155,10 @@ export function createPreviewReader({
       if (activeWorker) {
         if (inFlight) return
         inFlight = true
+        if (frame === sampledFrame) {
+          activeWorker.postMessage({ type: "render", grain })
+          return
+        }
         createImageBitmap(video)
           .then((bitmap) => {
             if (worker !== activeWorker) {
@@ -157,6 +169,7 @@ export function createPreviewReader({
               { type: "render", bitmap, dx, dy, dw, dh, grain },
               [bitmap],
             )
+            sampledFrame = frame
           })
           .catch(() => {
             inFlight = false
@@ -167,11 +180,13 @@ export function createPreviewReader({
 
     ensureMainThread()
     if (!ctx || !samplerCtx || !output || !pixels) return
-    samplerCtx.clearRect(0, 0, width, height)
-    samplerCtx.drawImage(video, dx, dy, dw, dh)
-    ditherInto(samplerCtx.getImageData(0, 0, width, height).data, pixels, width, height, {
-      grain,
-    })
+    if (!source || frame !== sampledFrame) {
+      samplerCtx.clearRect(0, 0, width, height)
+      samplerCtx.drawImage(video, dx, dy, dw, dh)
+      source = samplerCtx.getImageData(0, 0, width, height).data
+      sampledFrame = frame
+    }
+    ditherInto(source, pixels, width, height, { grain })
     ctx.putImageData(output, 0, 0)
   }
 
@@ -183,7 +198,7 @@ export function createPreviewReader({
   }
 
   function sync() {
-    const nextReading = !progress.hidden && stage.offsetParent !== null
+    const nextReading = !progress.hidden && !stage.hidden && preview.style.display !== "none"
     const percent = nextReading ? Number(track.getAttribute("aria-valuenow") ?? 0) : 0
     stage.style.setProperty("--read", String(Math.min(100, Math.max(0, percent)) / 100))
     preview.classList.toggle("is-scanning", fill.classList.contains("is-indeterminate"))

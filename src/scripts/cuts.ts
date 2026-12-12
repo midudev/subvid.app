@@ -7,7 +7,8 @@ export type TimeRange = { start: number; end: number }
 export function cutRangesFromSegments(
   segments: SubtitleSegment[] | undefined,
 ): TimeRange[] {
-  const words = (segments || [])
+  if (!segments?.some((segment) => segment.words?.some((word) => word.cut))) return []
+  const words = segments
     .flatMap((segment) => segment.words || [])
     .sort((a, b) => (a.media ?? a).start - (b.media ?? b).start)
   const ranges: TimeRange[] = []
@@ -40,46 +41,59 @@ export function cutRangesFromSegments(
   }, [])
 }
 
+// The ranges produced above are sorted and disjoint. A cut includes its
+// start, but the sample at its end belongs to the kept part.
+function firstCutEndingAfter(ranges: TimeRange[], time: number) {
+  let lo = 0
+  let hi = ranges.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (ranges[mid].end <= time) lo = mid + 1
+    else hi = mid
+  }
+  return lo
+}
+
 export function cutAt(ranges: TimeRange[], time: number) {
-  return ranges.find((range) => time >= range.start && time < range.end)
+  const range = ranges[firstCutEndingAfter(ranges, time)]
+  return range && range.start <= time ? range : undefined
 }
 
 export function cutDuration(ranges: TimeRange[]) {
   return ranges.reduce((total, range) => total + range.end - range.start, 0)
 }
 
-/** Maps a source time to the time it lands on once the cuts are removed. */
-export function mapTimeThroughCuts(ranges: TimeRange[], time: number) {
-  let removed = 0
-  for (const range of ranges) {
-    if (time <= range.start) break
-    removed += Math.min(time, range.end) - range.start
-  }
-  return time - removed
-}
+/** Index one export's cuts once, shared by every audio packet and video frame. */
+export function createCutTimeline(ranges: TimeRange[]) {
+  const removed = new Float64Array(ranges.length + 1)
+  for (let i = 0; i < ranges.length; i++)
+    removed[i + 1] = removed[i] + (ranges[i].end - ranges[i].start)
 
-/** Kept parts of [start, end), already mapped to the output timeline. */
-export function keptParts(ranges: TimeRange[], start: number, end: number) {
-  const parts: Array<TimeRange & { outputStart: number }> = []
-  let cursor = start
-  for (const range of ranges) {
-    if (range.end <= cursor) continue
-    if (range.start >= end) break
-    if (range.start > cursor)
-      parts.push({
-        start: cursor,
-        end: range.start,
-        outputStart: mapTimeThroughCuts(ranges, cursor),
-      })
-    cursor = Math.max(cursor, range.end)
+  function mapTime(time: number) {
+    const i = firstCutEndingAfter(ranges, time)
+    const range = ranges[i]
+    const partial = range && time > range.start ? time - range.start : 0
+    return time - (removed[i] + partial)
   }
-  if (cursor < end)
-    parts.push({
-      start: cursor,
-      end,
-      outputStart: mapTimeThroughCuts(ranges, cursor),
-    })
-  return parts
+
+  /** Kept parts of [start, end), already mapped to the output timeline. */
+  function keptParts(start: number, end: number) {
+    const parts: Array<TimeRange & { outputStart: number }> = []
+    let i = firstCutEndingAfter(ranges, start)
+    let cursor = start
+    while (cursor < end) {
+      const cut = ranges[i]
+      const until = cut ? Math.min(cut.start, end) : end
+      if (cursor < until)
+        parts.push({ start: cursor, end: until, outputStart: cursor - removed[i] })
+      if (!cut || cut.start >= end) break
+      cursor = cut.end
+      i++
+    }
+    return parts
+  }
+
+  return { mapTime, keptParts, duration: removed[ranges.length] }
 }
 
 /** Subtitle timings for the cut video (segments fully inside a cut are dropped). */
@@ -88,16 +102,17 @@ export function segmentsThroughCuts<T extends SubtitleSegment>(
   ranges: TimeRange[],
 ): T[] {
   if (!ranges.length) return segments
+  const { mapTime } = createCutTimeline(ranges)
   return segments
-    .filter((segment) => keptParts(ranges, segment.start, segment.end).length)
+    .filter(({ start, end }) => end > start && (cutAt(ranges, start)?.end ?? -Infinity) < end)
     .map((segment) => ({
       ...segment,
-      start: mapTimeThroughCuts(ranges, segment.start),
-      end: mapTimeThroughCuts(ranges, segment.end),
+      start: mapTime(segment.start),
+      end: mapTime(segment.end),
       words: segment.words?.map((word) => ({
         ...word,
-        start: mapTimeThroughCuts(ranges, word.start),
-        end: mapTimeThroughCuts(ranges, word.end),
+        start: mapTime(word.start),
+        end: mapTime(word.end),
       })),
     }))
 }

@@ -1,4 +1,5 @@
 // @ts-check
+import { createHash } from 'node:crypto';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'astro/config';
@@ -15,7 +16,7 @@ const PRELOADED_WORKERS = ['ditherScene.worker'];
 const LANDING_END = '<span id="landing-end" hidden></span>';
 
 /**
- * Adds `<link rel="modulepreload">` to every prerendered page for its module
+ * Extracts the localized session UI and adds `<link rel="modulepreload">` to every prerendered page for its module
  * scripts, the chunks they import statically and the workers listed above.
  * The scripts sit at the very end of the document and their imports are only
  * known once they run, so without the hints each level costs a round trip.
@@ -24,9 +25,9 @@ const LANDING_END = '<span id="landing-end" hidden></span>';
  * it the first paint needs.
  * @returns {import('astro').AstroIntegration}
  */
-function preloadScripts() {
+function optimizeLanding() {
   return {
-    name: 'preload-scripts',
+    name: 'optimize-landing',
     hooks: {
       'astro:build:done': async ({ dir }) => {
         const root = fileURLToPath(dir);
@@ -42,8 +43,19 @@ function preloadScripts() {
 
         for (const page of pages) {
           const file = `${root}${page}`;
-          const html = await readFile(file, 'utf8');
+          let html = await readFile(file, 'utf8');
           if (!html.includes(LANDING_END)) continue;
+
+          // Only the upload UI belongs on the critical path. Keep the localized
+          // template and the session bundle independently cacheable under /_astro.
+          const template = html.match(/<template id="session-ui">([\s\S]*?)<\/template>/);
+          if (!template || !template[1].includes('id="session-strings"'))
+            throw new Error(`Missing session template in ${page}`);
+          const hash = createHash('sha256').update(template[1]).digest('hex').slice(0, 16);
+          const url = `/_astro/session-${hash}.txt`;
+          await writeFile(`${root}${url}`, template[1]);
+          html = html.replace(template[0], `<template id="session-ui" data-src="${url}"></template>`);
+
           const entries = [...html.matchAll(/<script type="module" src="([^"]+)"/g)].map(
             (match) => match[1]
           );
@@ -66,7 +78,10 @@ function preloadScripts() {
           for (const entry of entries) await visit(entry);
 
           const links = [...modules, ...workers]
-            .map((url) => `<link rel="modulepreload" href="${url}">`)
+            .map((url) => {
+              const media = workers.has(url) ? ' media="(min-width: 960px)"' : '';
+              return `<link rel="modulepreload" href="${url}"${media}>`;
+            })
             .join('');
           await writeFile(file, html.replace(LANDING_END, LANDING_END + links));
         }
@@ -84,14 +99,13 @@ export default defineConfig({
   devToolbar: {
     enabled: false
   },
-  // The whole stylesheet is ~7 KB gzipped: inlining it removes the only
-  // render-blocking request on first load.
+  // Inline the landing styles. The editor loads its own stylesheet on demand.
   build: {
     inlineStylesheets: 'always'
   },
   // The Cloudflare adapter targets the Workers runtime for edge middleware,
   // while the public pages are emitted as prerendered static assets.
-  adapter: cloudflare(),
+  adapter: cloudflare({ imageService: 'compile' }),
   i18n: {
     locales: ['en', 'es'],
     defaultLocale: 'en',
@@ -100,7 +114,7 @@ export default defineConfig({
     }
   },
   integrations: [
-    preloadScripts(),
+    optimizeLanding(),
     sitemap({
       i18n: {
         defaultLocale: 'en',

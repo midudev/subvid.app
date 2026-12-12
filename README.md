@@ -106,7 +106,7 @@ src/
 └── styles/           # Global and app-specific CSS
 ```
 
-The app is a multi-stage SPA embedded in static Astro pages. Server-rendered copy lives in `src/i18n/ui.ts`; runtime strings for the active locale are injected into `window.__I18N__` so only one language ships per page.
+The app is a multi-stage SPA embedded in static Astro pages. Server-rendered copy lives in `src/i18n/ui.ts`; the build extracts the editor markup and runtime strings for each locale into a versioned asset. The file picker loads it alongside the session script and stylesheet. The AI models load after a file or sample is selected.
 
 ## Architecture notes
 

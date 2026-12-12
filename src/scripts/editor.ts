@@ -10,8 +10,7 @@ import { createSubtitleStyleController } from "@/scripts/subtitleStyle.ts";
 import type { SubtitleSegment } from "@/scripts/subtitles.ts";
 import { createTimelineController } from "@/scripts/timeline.ts";
 import { createTranscriptEditor } from "@/scripts/transcriptEditor.ts";
-import type { ui as appUi } from "@/scripts/ui.ts";
-import { computeWaveform } from "@/scripts/waveform.ts";
+import type { AppUi } from "@/scripts/ui.ts";
 
 export type Segment = SubtitleSegment;
 export type SegmentsByLang = Record<string, Segment[]>;
@@ -39,7 +38,7 @@ export type AppState = {
 };
 
 type EditorContext = {
-  ui: typeof appUi;
+  ui: AppUi;
   tt: (path: string, vars?: Record<string, unknown>) => string;
   I18N: any;
   langName: (code: string) => string;
@@ -101,12 +100,6 @@ export function createEditor(ctx: EditorContext) {
     historyController.redo();
   }
 
-  let timelineTimer = 0;
-  function scheduleTimelineRender() {
-    window.clearTimeout(timelineTimer);
-    timelineTimer = window.setTimeout(renderTimeline, 250);
-  }
-
   function toggleTrack(lang: string, key: "hidden" | "locked") {
     const before = snapshotSegments();
     state.trackStates[lang] = {
@@ -128,7 +121,7 @@ export function createEditor(ctx: EditorContext) {
   let editorSegmentsController: ReturnType<
     typeof createEditorSegmentsController
   >;
-  const { renderTimeline, updateCaption, setWaveform } =
+  const { renderTimeline, updateCaption, setWaveform, updateBlockText } =
     createTimelineController({
       ui,
       tt,
@@ -174,9 +167,9 @@ export function createEditor(ctx: EditorContext) {
       ui.video.currentTime = Math.max(0, time + 0.001);
       updateCaption();
     },
-    onTextChange: () => {
+    onTextChange: (indices) => {
       updateCaption();
-      scheduleTimelineRender();
+      updateBlockText(state.activeLang, indices);
     },
     onWordEditChange: () => editorSegmentsController.renderTranscriptMeta(),
     onStructureChange: () => {
@@ -326,8 +319,7 @@ export function createEditor(ctx: EditorContext) {
     renderTabs,
     resetHistory: () => historyController.resetHistory(),
     setLangAddStatus,
-    setWaveformAudio: (audio: Float32Array | null, sampleRate = 16_000) =>
-      setWaveform(audio?.length ? computeWaveform(audio, sampleRate) : null),
+    setWaveform,
     syncActiveCaptionStyle,
     updateCaption,
   };

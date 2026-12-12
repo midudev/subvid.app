@@ -6,7 +6,7 @@ import { useTranslations } from "@/i18n/ui"
 const t = useTranslations(Astro.currentLocale)
 ---
 
-<div id="status-dock" class="status-dock">
+<div id="status-dock" class="status-dock is-idle" data-stored-label={t.status.stored}>
   <span id="downloads-label" class="status-label" role="status" aria-live="polite"></span>
   <button
     id="downloads-toggle"

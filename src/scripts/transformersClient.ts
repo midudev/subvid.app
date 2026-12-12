@@ -64,14 +64,14 @@ export function createTransformersClient(options: TransformersClientOptions = {}
     throw new Error(`Unknown transformers call type: ${type}`)
   }
 
-  function getWorker(target: WorkerTarget) {
+  function getWorker(target: WorkerTarget, type: string) {
     let worker = workers[target]
     if (!worker) {
       worker = spawnWorker(target)
       wireWorker(worker, target)
       workers[target] = worker
-      // A replacement worker starts empty: reload the model it had.
-      if (forceWasm[target] && lastEnsure[target])
+      // Reload once, unless the request being retried is itself the load.
+      if (type !== ENSURE_TYPES[target] && lastEnsure[target])
         send(ENSURE_TYPES[target], lastEnsure[target]).catch(() => {})
     }
     return worker
@@ -115,7 +115,8 @@ export function createTransformersClient(options: TransformersClientOptions = {}
   function wireWorker(worker: Worker, target: WorkerTarget) {
     worker.onmessage = (event) => {
       const { id, type } = event.data || {}
-      if (workers[target] === worker) watchForStall(target)
+      if (workers[target] !== worker) return
+      watchForStall(target)
       if (type === "progress") {
         options.onProgress?.(event.data.key, event.data.payload)
         return
@@ -140,12 +141,15 @@ export function createTransformersClient(options: TransformersClientOptions = {}
     }
 
     worker.onerror = (event) => {
+      if (workers[target] !== worker) return
+      clearTimeout(stallTimers[target])
+      delete devices[target]
       for (const [id, request] of pending) {
         if (request.target !== target) continue
         pending.delete(id)
         request.reject(event.error || new Error(event.message))
       }
-      if (workers[target] === worker) delete workers[target]
+      delete workers[target]
     }
   }
 
@@ -155,7 +159,7 @@ export function createTransformersClient(options: TransformersClientOptions = {}
     const message = forceWasm[target]
       ? { ...(payload as object), forceWasm: true }
       : payload
-    const worker = getWorker(target)
+    const worker = getWorker(target, type)
     const id = ++reqId
     const resendable = transfer.length === 0
     return new Promise((resolve, reject) => {

@@ -74,10 +74,12 @@ export function createAudioService(options: AudioServiceOptions) {
         `[ffmpeg] load() resolved in ${Math.round(performance.now() - t0)}ms`,
       )
     } catch (err) {
+      instance.terminate()
       console.error("[ffmpeg] load() failed:", err)
       throw err
     } finally {
       clearInterval(watchdog)
+      URL.revokeObjectURL(wasmURL)
     }
     options.updateDownloadStatus("ffmpeg", "ready")
     return instance
@@ -118,15 +120,22 @@ export function createAudioService(options: AudioServiceOptions) {
     const stride = 2 * ch
     const frames = Math.floor(dataLength / stride)
     const out = new Float32Array(frames)
+    // Bound main-thread work by elapsed time. Yielding every six seconds
+    // of audio incurred hundreds of clamped timers on a long recording.
     const BLOCK = 96_000
+    let deadline = performance.now() + 8
     for (let i = 0; i < frames; i += BLOCK) {
       const end = Math.min(frames, i + BLOCK)
       for (let f = i; f < end; f++) {
         out[f] = view.getInt16(dataOffset + f * stride, true) / 32768
       }
-      onProgress?.(frames ? end / frames : 1)
-      await new Promise((r) => setTimeout(r, 0))
+      if (end < frames && performance.now() >= deadline) {
+        onProgress?.(end / frames)
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        deadline = performance.now() + 8
+      }
     }
+    onProgress?.(1)
     return out
   }
 
@@ -221,26 +230,30 @@ export function createAudioService(options: AudioServiceOptions) {
     options.setStatus(options.tt("steps.loadingFfmpeg"), "busy")
     const worker = await ensureFfmpeg()
     options.setStatus(options.tt("steps.readingVideo"), "busy")
-    await worker.writeFile(inputName, new Uint8Array(await file.arrayBuffer()))
-    options.setStatus(options.tt("steps.extractingAudio"), "busy")
-    await worker.exec([
-      "-i",
-      inputName,
-      "-vn",
-      "-ac",
-      "1",
-      "-ar",
-      "16000",
-      "-f",
-      "wav",
-      outputName,
-    ])
+    let outputData
+    try {
+      await worker.writeFile(inputName, new Uint8Array(await file.arrayBuffer()))
+      options.setStatus(options.tt("steps.extractingAudio"), "busy")
+      await worker.exec([
+        "-i",
+        inputName,
+        "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        "16000",
+        "-f",
+        "wav",
+        outputName,
+      ])
 
-    options.setStatus(options.tt("steps.readingAudio"), "busy")
-    options.setProgress(32)
-    const outputData = await worker.readFile(outputName)
-    await worker.deleteFile(inputName)
-    await worker.deleteFile(outputName)
+      options.setStatus(options.tt("steps.readingAudio"), "busy")
+      options.setProgress(32)
+      outputData = await worker.readFile(outputName)
+    } finally {
+      await worker.deleteFile(inputName).catch(() => {})
+      await worker.deleteFile(outputName).catch(() => {})
+    }
     options.applyProgress(34)
 
     const bytes =
@@ -256,12 +269,13 @@ export function createAudioService(options: AudioServiceOptions) {
     if (!copied) {
       options.startProgressCreep(34, 38, 2500)
       const audioContext = new AudioContext({ sampleRate: 16000 })
-      const decoded = await audioContext.decodeAudioData(bytes.slice().buffer)
-      const mono = decoded.getChannelData(0)
-      copied = new Float32Array(mono.length)
-      copied.set(mono)
-      await audioContext.close()
-      options.stopProgressCreep()
+      try {
+        const decoded = await audioContext.decodeAudioData(bytes.slice().buffer)
+        copied = decoded.getChannelData(0)
+      } finally {
+        options.stopProgressCreep()
+        await audioContext.close()
+      }
     }
 
     options.setProgress(38)

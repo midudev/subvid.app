@@ -36,10 +36,14 @@ export function createDitherRenderer(canvas: Surface, sampler: Surface) {
   let image: ImageData | null = null
   let pixels: Uint32Array | null = null
   let sprite: CanvasImageSource | null = null
+  // The reveal changes for many frames while the source crop stays fixed.
+  let sample: ImageData | undefined
+  let sampleKey = ""
   let spriteWidth = 0
   let spriteHeight = 0
 
   function setSprite(source: CanvasImageSource, sourceWidth: number, sourceHeight: number) {
+    sample = undefined
     sprite = source
     spriteWidth = sourceWidth
     spriteHeight = sourceHeight
@@ -49,6 +53,7 @@ export function createDitherRenderer(canvas: Surface, sampler: Surface) {
     if (!ctx || (nextWidth === width && nextHeight === height)) return
     width = canvas.width = sampler.width = nextWidth
     height = canvas.height = sampler.height = nextHeight
+    sample = undefined
     image = ctx.createImageData(width, height)
     pixels = new Uint32Array(image.data.buffer)
   }
@@ -61,22 +66,27 @@ export function createDitherRenderer(canvas: Surface, sampler: Surface) {
       return
     }
 
-    const frameWidth = spriteWidth
-    const frameHeight = spriteHeight / SPRITE_FRAMES
-    const cropWidth = frameWidth / zoom
-    const cropHeight = frameHeight / zoom
-    samplerCtx.drawImage(
-      sprite,
-      (frameWidth - cropWidth) * (0.5 + panX),
-      frame * frameHeight + (frameHeight - cropHeight) * (0.5 + panY),
-      cropWidth,
-      cropHeight,
-      0,
-      0,
-      width,
-      height,
-    )
-    ditherInto(samplerCtx.getImageData(0, 0, width, height).data, pixels, width, height, {
+    const key = grain ? "" : `${frame}|${zoom}|${panX}|${panY}`
+    if (!sample || !key || sampleKey !== key) {
+      const frameWidth = spriteWidth
+      const frameHeight = spriteHeight / SPRITE_FRAMES
+      const cropWidth = frameWidth / zoom
+      const cropHeight = frameHeight / zoom
+      samplerCtx.drawImage(
+        sprite,
+        (frameWidth - cropWidth) * (0.5 + panX),
+        frame * frameHeight + (frameHeight - cropHeight) * (0.5 + panY),
+        cropWidth,
+        cropHeight,
+        0,
+        0,
+        width,
+        height,
+      )
+      sample = samplerCtx.getImageData(0, 0, width, height)
+      sampleKey = key
+    }
+    ditherInto(sample.data, pixels, width, height, {
       gain: GAIN,
       lift: LIFT,
       grain,

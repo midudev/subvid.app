@@ -193,13 +193,19 @@ export async function probeBuiltInTranslation(
 
   const inputLangs = [...new Set(["en", src, tgt])]
   try {
-    const availability = await api.availability({
-      expectedInputs: [{ type: "text", languages: inputLangs }],
-      expectedOutputs: [{ type: "text", languages: [tgt] }],
-    })
+    // Some Chromium builds expose the API but never resolve the probe.
+    // Bound just the capability check, not a model download or inference.
+    const availability = await withTimeout(
+      () => api.availability({
+        expectedInputs: [{ type: "text", languages: inputLangs }],
+        expectedOutputs: [{ type: "text", languages: [tgt] }],
+      }),
+      2500,
+      "Chrome translation availability",
+    )
     if (availability !== "unavailable") return "prompt"
   } catch {
-    /* NLLB fallback */
+    /* Use the local model for this pair. */
   }
   return null
 }

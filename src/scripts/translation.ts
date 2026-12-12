@@ -266,6 +266,7 @@ export function createTranslationService(options: TranslationServiceOptions) {
       return
     }
 
+    translationReady = false
     activeTranslationBackend = backend
     activeTranslationModel = model
     options.updateDownloadStatus("translation", "downloading")
@@ -405,7 +406,6 @@ export function createTranslationService(options: TranslationServiceOptions) {
         "busy",
       )
       translatedTexts.push(...(await translateBatch(batch, batchNumber, totalBatches)))
-      await new Promise((resolve) => setTimeout(resolve, 0))
     }
 
     return translatedTexts
@@ -440,19 +440,17 @@ export function createTranslationService(options: TranslationServiceOptions) {
     if (!(await ensureMarianTranslator(sourceLang, targetLang))) {
       throw new Error("MarianMT is unavailable for this language pair")
     }
-    return translateWithBatches(texts, targetLang, MARIAN_BATCH_SIZE, (
-      batch,
-      batchNumber,
-      totalBatches,
-    ) =>
-      translateMarianBatch(
-        batch,
-        sourceLang,
-        targetLang,
-        batchNumber,
-        totalBatches,
-      ),
+    // Marian translates one cue at a time with deterministic decoding.
+    // Keep contextual prompts and NLLB's batch-dependent token limits intact.
+    const unique = [...new Set(texts)]
+    const translated = await translateWithBatches(
+      unique, targetLang, MARIAN_BATCH_SIZE,
+      (batch, batchNumber, totalBatches) =>
+        translateMarianBatch(batch, sourceLang, targetLang, batchNumber, totalBatches),
     )
+    if (unique.length === texts.length) return translated
+    const byText = new Map(unique.map((text, i) => [text, translated[i]]))
+    return texts.map((text) => byText.get(text)!)
   }
 
   async function translateWithLocalFallback(
@@ -493,11 +491,6 @@ export function createTranslationService(options: TranslationServiceOptions) {
     const preparedTexts = segments.map((s) =>
       translateBracketedSoundCues(s.text, targetLang),
     )
-    const cues = segments.map((s, i) => ({
-      text: preparedTexts[i],
-      start: s.start,
-      end: s.end,
-    }))
     const backend = await ensureTranslation(sourceLang, targetLang)
 
     let translatedTexts
@@ -514,6 +507,11 @@ export function createTranslationService(options: TranslationServiceOptions) {
         targetLang,
       )
     } else {
+      const cues = segments.map((s, i) => ({
+        text: preparedTexts[i],
+        start: s.start,
+        end: s.end,
+      }))
       let announcedDownload = false
       const onModelProgress = (ratio: number) => {
         if (!announcedDownload && ratio < 1) {

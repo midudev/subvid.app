@@ -1,165 +1,82 @@
-import { hasBuiltInTranslationSupport } from "@/scripts/builtInSupport.ts";
-import { createDownloadsController } from "@/scripts/downloads.ts";
-import { prettifyBytes } from "@/scripts/file.ts";
-import { tt } from "@/scripts/i18n.ts";
+import editorStyles from "@/styles/editor.css?url";
+import { $ } from "@/scripts/dom.ts";
 import type { AppSession } from "@/scripts/session.ts";
-import { createStageManager } from "@/scripts/stageManager.ts";
-import { createUploadStageController } from "@/scripts/stages/uploadStage.ts";
-import { ui } from "@/scripts/ui.ts";
+import { wireUploadStage } from "@/scripts/stages/uploadStage.ts";
 
-// Keep the ASR model ID inline here so the landing bundle doesn't pull in
-// languages.ts (all language tables & preview samples) on first paint.
-const ASR_MODEL_ID = "Xenova/whisper-base";
+const template = $<HTMLTemplateElement>("#session-ui");
+let pending: Promise<AppSession> | undefined;
 
-const {
-  downloads,
-  renderDownloads,
-  updateDownloadStatus,
-  makeTransformersTracker,
-  fetchWithProgress,
-  refreshClearModelsUI,
-  clearLocalModels,
-} = createDownloadsController({
-  ui,
-  tt,
-  prettifyBytes,
-  hasBuiltInTranslationSupport,
-});
+let stylesReady: Promise<void> | undefined;
+function loadStyles() {
+  stylesReady ??= new Promise<void>((resolve, reject) => {
+    const link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.href = editorStyles;
+    link.onload = () => resolve();
+    link.onerror = () => {
+      link.remove();
+      stylesReady = undefined;
+      reject(new Error("Could not load editor styles"));
+    };
+    document.head.append(link);
+  });
+  return stylesReady;
+}
 
-let videoObjectUrl = "";
-let selectedFilePending: File | null = null;
-const { setStage } = createStageManager({ ui });
+async function loadMarkup() {
+  const url = template.dataset.src;
+  if (!url) return; // Astro dev serves the template inline.
+  const response = await fetch(url, { mode: "same-origin" });
+  if (!response.ok) throw new Error(`Session UI: ${response.status}`);
+  template.innerHTML = await response.text();
+}
 
-// Config, audio extraction, transcription, editor and export live in a lazy
-// chunk loaded on first intent (hover/focus/drag/sample) or when cached models
-// are detected on idle.
-let session: AppSession | null = null;
-let sessionLoading: Promise<AppSession> | null = null;
 function loadSession() {
-  sessionLoading ??= import("@/scripts/session.ts")
-    .then(({ createAppSession }) => {
-      session = createAppSession({
-        ui,
-        setStage,
-        downloads,
-        renderDownloads,
-        updateDownloadStatus,
-        makeTransformersTracker,
-        fetchWithProgress,
-      });
-      if (selectedFilePending) {
-        session.setSelectedVideoFile(selectedFilePending);
-        selectedFilePending = null;
-      }
-      return session;
+  pending ??= Promise.all([
+    import("@/scripts/session.ts"),
+    loadMarkup(),
+    loadStyles(),
+  ])
+    .then(([{ createAppSession }]) => {
+      const strings = template.content.querySelector("#session-strings");
+      if (!strings?.textContent) throw new Error("Missing session strings");
+      const messages = JSON.parse(strings.textContent);
+      strings.remove();
+      template.replaceWith(template.content);
+      return createAppSession(messages);
     })
     .catch((error) => {
-      sessionLoading = null;
+      pending = undefined;
       throw error;
     });
-  return sessionLoading;
+  return pending;
 }
 
-async function hasCachedAsrModel() {
-  if (typeof caches === "undefined") return false;
+wireUploadStage(loadSession);
+
+// Returning visitors can manage cached models without starting inference
+// or fetching the editor until they actually open the panel.
+const dock = $("#status-dock");
+const label = $("#downloads-label");
+async function showSavedModels() {
+  if (typeof caches === "undefined") return;
+  for (const key of await caches.keys()) {
+    if (!/transformers/i.test(key)) continue;
+    const cache = await caches.open(key);
+    if (!(await cache.keys()).length) continue;
+    if (dock.classList.contains("is-idle")) {
+      label.textContent = dock.dataset.storedLabel || "";
+      dock.classList.remove("is-idle");
+    }
+    break;
+  }
+}
+void showSavedModels().catch(() => {}); // Storage can be disabled.
+$("#downloads-toggle").addEventListener("click", async () => {
   try {
-    const keys = await caches.keys();
-    for (const key of keys.filter((k) => /transformers/i.test(k))) {
-      const requests = await (await caches.open(key)).keys();
-      if (requests.some((request) => request.url.includes(ASR_MODEL_ID)))
-        return true;
-    }
+    (await loadSession()).toggleDownloads();
   } catch (error) {
-    console.warn("[preload] cache lookup failed", error);
-  }
-  return false;
-}
-
-let preloadStarted = false;
-function startPreload() {
-  if (preloadStarted) return;
-  preloadStarted = true;
-  void loadSession().then((s) => s.preloadAssetsInBackground());
-}
-
-function schedulePreload() {
-  const intentEvents = ["pointerenter", "focusin", "touchstart"];
-  const onIntent = () => {
-    intentEvents.forEach((type) =>
-      ui.dropzone.removeEventListener(type, onIntent),
-    );
-    window.removeEventListener("dragenter", onIntent);
-    startPreload();
-  };
-  intentEvents.forEach((type) =>
-    ui.dropzone.addEventListener(type, onIntent, { passive: true }),
-  );
-  window.addEventListener("dragenter", onIntent);
-  void hasCachedAsrModel().then((cached) => {
-    if (!cached) return;
-    if ("requestIdleCallback" in window) requestIdleCallback(onIntent);
-    else setTimeout(onIntent, 200);
-  });
-}
-
-const uploadStageController = createUploadStageController({
-  ui,
-  tt,
-  setStage,
-  setStatus: (message, kind = "ok") => {
-    if (session) session.setStatus(message, kind);
-    else {
-      ui.configStatus.textContent = message;
-      ui.configStatus.dataset.kind = kind;
-    }
-  },
-  setProgress: (percent) => {
-    if (session) session.setProgress(percent);
-    else {
-      ui.configProgressFill.style.transform = `scaleX(${Math.max(0, Math.min(100, percent)) / 100})`;
-      ui.configProgressPct.textContent = `${Math.round(percent)}%`;
-    }
-  },
-  isExporting: () => session?.isExporting() ?? false,
-  getVideoObjectUrl: () => videoObjectUrl,
-  setVideoObjectUrl: (url) => {
-    videoObjectUrl = url;
-  },
-  setSelectedVideoFile: (file) => {
-    if (session) session.setSelectedVideoFile(file);
-    else selectedFilePending = file;
-  },
-  resetEditorState: () => session?.resetEditorState(),
-  setLangAddStatus: (...args) => session?.setLangAddStatus(...args),
-  populateAddLang: () => session?.populateAddLang(),
-  renderSegments: () => session?.renderSegments(),
-  enableExports: (on) => session?.enableExports(on),
-  resetHistory: () => session?.resetHistory(),
-  startEarlyTranscription: (file) => {
-    void loadSession().then((s) => s.startEarlyTranscription(file));
-  },
-  resetTranscriptionCache: () => session?.resetTranscriptionCache(),
-  generate: () => {
-    void loadSession().then((s) => s.generate());
-  },
-  onSampleIntent: () => {
-    void loadSession();
-  },
-});
-
-// ── Init ──
-renderDownloads();
-schedulePreload();
-setStage("upload");
-uploadStageController.wireUploadStage();
-ui.downloadsToggle.addEventListener("click", () => {
-  const opening = ui.downloadsPanel.hidden;
-  ui.downloadsPanel.hidden = !opening;
-  // The panel header already shows the status, so drop the dock label while open.
-  ui.statusDock?.classList.toggle("panel-open", opening);
-  if (opening) {
-    renderDownloads();
-    refreshClearModelsUI();
+    label.textContent = $("#dropzone").dataset.loadError || "";
+    console.error("[downloads] Could not open panel", error);
   }
 });
-ui.clearModelsBtn?.addEventListener("click", clearLocalModels);

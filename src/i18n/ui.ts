@@ -7,9 +7,8 @@
 // the English keys.
 //
 // Strings under `t.<group>` are used at build time inside `.astro` components
-// (zero client cost). Strings under `t.client` are serialized into each static
-// page and read by `app.ts` at runtime — only the active language ships, so
-// there is no performance penalty.
+// (zero client cost). Strings under `t.client` ship in the lazy session template
+// for the active language.
 
 export { defaultLang, languages, type Lang } from "@/i18n/locales";
 import { defaultLang, type Lang } from "@/i18n/locales";
@@ -52,6 +51,7 @@ export const ui = {
           text: "Fix the text and download an .srt or the subtitled video.",
         },
       ],
+      loadError: "Couldn’t load the editor. Check your connection and try again.",
       dropUnsupportedLabel: "File not supported",
       dropUnsupportedHint:
         "Use a video file (MP4, MOV, WebM, MKV) or audio file (MP3, WAV, OGG).",
@@ -129,9 +129,10 @@ export const ui = {
     },
     status: {
       modelsAria: "Models status",
+      stored: "Saved models",
     },
     downloads: {
-      loadingModels: "Loading models",
+      loadingModels: "Models",
       deleteModels: "Delete downloaded models",
     },
     sidebar: {
@@ -375,6 +376,7 @@ export const ui = {
           text: "Corrige el texto y descarga un .srt o el vídeo subtitulado.",
         },
       ],
+      loadError: "No se pudo cargar el editor. Comprueba tu conexión e inténtalo de nuevo.",
       dropUnsupportedLabel: "Archivo no compatible",
       dropUnsupportedHint:
         "Usa un archivo de vídeo (MP4, MOV, WebM, MKV) o de audio (MP3, WAV, OGG).",
@@ -452,9 +454,10 @@ export const ui = {
     },
     status: {
       modelsAria: "Estado de los modelos",
+      stored: "Modelos guardados",
     },
     downloads: {
-      loadingModels: "Cargando modelos",
+      loadingModels: "Modelos",
       deleteModels: "Eliminar modelos descargados",
     },
     sidebar: {
@@ -675,7 +678,7 @@ export function useTranslations(value: string | undefined) {
   return ui[toLang(value)];
 }
 
-// Subset of strings serialized into the page for the client runtime (app.ts).
+// Translations used after opening a session.
 export function clientStrings(value: string | undefined) {
   return ui[toLang(value)].client;
 }

@@ -1,11 +1,9 @@
 import {
   cutAt,
-  cutDuration,
-  keptParts,
-  mapTimeThroughCuts,
+  createCutTimeline,
   type TimeRange,
 } from "@/scripts/cuts.ts"
-import { drawFrame, drawSubtitlesAt } from "@/scripts/export/subtitleRenderer.ts"
+import { createSubtitleRenderer } from "@/scripts/export/subtitleRenderer.ts"
 
 type VideoExportOptions = {
   ui: any
@@ -267,6 +265,8 @@ export function createVideoExporter(options: VideoExportOptions) {
       VideoSample,
     } = mediabunny
     const cuts = cutRanges()
+    const timeline = createCutTimeline(cuts)
+    const drawSubtitlesAt = createSubtitleRenderer(segments)
 
     modal.openExportModal()
     modal.setExportStep("prepare", "active")
@@ -321,7 +321,9 @@ export function createVideoExporter(options: VideoExportOptions) {
             modal.setExportStage(tt("exportStages.preparingEncoder"), "busy")
             const remuxed = await remuxAudioToAacLc(file)
             // Replace input with the remuxed version (AAC-LC audio, video unchanged)
-            input = new Input({ source: new BlobSource(remuxed), formats: ALL_FORMATS })
+            const replacement = new Input({ source: new BlobSource(remuxed), formats: ALL_FORMATS })
+            input.dispose()
+            input = replacement
           }
         }
       } catch {
@@ -354,21 +356,21 @@ export function createVideoExporter(options: VideoExportOptions) {
               sample.timestamp,
               canvas.width,
               canvas.height,
-              segments,
             )
             if (!cuts.length) return canvas
             // Close the gaps left by the cuts.
             return new VideoSample(canvas, {
-              timestamp: mapTimeThroughCuts(cuts, sample.timestamp),
+              timestamp: timeline.mapTime(sample.timestamp),
               duration: sample.duration,
             })
           },
         },
         audio: cuts.length
-          ? { process: (sample: any) => audioThroughCuts(sample, cuts) }
+          ? { process: (sample: any) => audioThroughCuts(sample, timeline) }
           : undefined,
       })
     } catch (e) {
+      input.dispose()
       console.warn("[export] WebCodecs init failed, falling back", e)
       return {
         handled: false,
@@ -379,6 +381,7 @@ export function createVideoExporter(options: VideoExportOptions) {
     }
 
     if (!conversion.isValid) {
+      input.dispose()
       console.warn(
         "[export] WebCodecs conversion invalid, falling back",
         conversion.discardedTracks,
@@ -399,6 +402,7 @@ export function createVideoExporter(options: VideoExportOptions) {
       (t: any) => t.track?.type === "audio" && t.reason !== "discarded_by_user",
     )
     if (droppedAudio) {
+      input.dispose()
       console.warn(
         "[export] Audio track dropped in WebCodecs path, falling back to recorder",
         conversion.discardedTracks,
@@ -429,6 +433,8 @@ export function createVideoExporter(options: VideoExportOptions) {
           error: errorMessage(e),
         }),
       }
+    } finally {
+      input.dispose()
     }
 
     modal.setExportStep("render", "done")
@@ -451,9 +457,9 @@ export function createVideoExporter(options: VideoExportOptions) {
     return { handled: true }
   }
 
-  function audioThroughCuts(sample: any, cuts: TimeRange[]) {
+  function audioThroughCuts(sample: any, timeline: ReturnType<typeof createCutTimeline>) {
     const start = sample.timestamp
-    const parts = keptParts(cuts, start, start + sample.duration)
+    const parts = timeline.keptParts(start, start + sample.duration)
     const kept = parts.flatMap((part) => {
       const from = Math.max(0, Math.round((part.start - start) * sample.sampleRate))
       const to = Math.min(
@@ -476,6 +482,8 @@ export function createVideoExporter(options: VideoExportOptions) {
   ) {
     const video = ui.video
     const cuts = cutRanges()
+    const timeline = createCutTimeline(cuts)
+    const drawSubtitlesAt = createSubtitleRenderer(segments)
 
     modal.openExportModal()
     if (fallbackReason) {
@@ -599,10 +607,13 @@ export function createVideoExporter(options: VideoExportOptions) {
         }
         video.currentTime = cut.end
       }
-      if (ctx) drawFrame(ctx, video, w, h, segments)
+      if (ctx) {
+        ctx.drawImage(video, 0, 0, w, h)
+        drawSubtitlesAt(ctx, video.currentTime, w, h)
+      }
       if (dur && isFinite(dur)) {
-        const keptDur = Math.max(0.001, dur - cutDuration(cuts))
-        const done = mapTimeThroughCuts(cuts, video.currentTime) / keptDur
+        const keptDur = Math.max(0.001, dur - timeline.duration)
+        const done = timeline.mapTime(video.currentTime) / keptDur
         modal.setExportProgress(Math.min(94, done * 94))
         if (video.currentTime >= dur - 0.05) {
           stopRecording()

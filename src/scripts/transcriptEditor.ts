@@ -1,7 +1,7 @@
 // The transcript as a single editable document: one line per subtitle and one
 // span per word. Text edits preserve the media; with word editing on, deleting
 // words cuts them from the video. Translation tracks are plain text.
-import { keptParts, type TimeRange } from "@/scripts/cuts.ts"
+import { cutAt, type TimeRange } from "@/scripts/cuts.ts"
 import {
   editTranslatedWords,
   estimatedWordsForSegment,
@@ -53,7 +53,7 @@ type TranscriptEditorOptions = {
   redo: () => void
   seek: (time: number) => void
   /** Text changed while typing: captions should follow. */
-  onTextChange: () => void
+  onTextChange: (indices: Iterable<number>) => void
   /** Words were cut/restored or lines split/merged. */
   onStructureChange: () => void
   /** Word editing was switched on or off. */
@@ -156,7 +156,7 @@ export function createTranscriptEditor(options: TranscriptEditorOptions) {
       line.classList.add("is-plain")
       const ranges = cutRanges()
       const fullyCut =
-        ranges.length > 0 && keptParts(ranges, seg.start, seg.end).length === 0
+        (cutAt(ranges, seg.start)?.end ?? -Infinity) >= seg.end
       line.classList.toggle("is-cut", fullyCut)
       setEditable(line, !fullyCut)
       line.spellcheck = false
@@ -207,6 +207,7 @@ export function createTranscriptEditor(options: TranscriptEditorOptions) {
     const segs = segments()
     renderedLang = activeLang()
     currentWord = null
+    wordTimes = []
     activeLine = null
     wordTimesDirty = true
     root.classList.toggle("is-plain", !cutMode())
@@ -235,6 +236,9 @@ export function createTranscriptEditor(options: TranscriptEditorOptions) {
   // ── DOM lookups ──
 
   function lineEl(index: number) {
+    const child = root.children[index] as HTMLElement | undefined
+    if (child?.dataset.index === String(index)) return child
+    // Native contenteditable edits can temporarily insert sibling elements.
     return root.querySelector<HTMLElement>(`.tx-line[data-index="${index}"]`)
   }
 
@@ -559,7 +563,7 @@ export function createTranscriptEditor(options: TranscriptEditorOptions) {
         }
       }
     }
-    onTextChange()
+    onTextChange(changedLines)
   }
 
   /** Word editing: a deletion cuts whole words from the video. */
@@ -700,7 +704,8 @@ export function createTranscriptEditor(options: TranscriptEditorOptions) {
           tail, 1, ...splitWord(firstLineWords[tail], parts.slice(selected.length - 1)),
         )
       }
-      for (const index of new Set(hits.map((hit) => hit.line))) {
+      const changedLines = new Set(hits.map((hit) => hit.line))
+      for (const index of changedLines) {
         syncText(segments()[index])
         renderLineAt(index)
       }
@@ -708,7 +713,7 @@ export function createTranscriptEditor(options: TranscriptEditorOptions) {
         chars: mark.chars + nonSpaceLength(text),
         space: /\s$/.test(text),
       })
-      onTextChange()
+      onTextChange(changedLines)
       return
     }
     deleteText(range)
@@ -981,11 +986,12 @@ export function createTranscriptEditor(options: TranscriptEditorOptions) {
       const fresh = lineEl(index)
       if (fresh && mark) restoreCaret(fresh, mark)
     }
-    onTextChange()
+    onTextChange([index])
   }
 
   function reconcilePlainLine(line: HTMLElement) {
-    const seg = segments()[Number(line.dataset.index)]
+    const index = Number(line.dataset.index)
+    const seg = segments()[index]
     if (!seg) return
     const text = (line.textContent || "").replace(/\n/g, " ")
     if (text === seg.text) return
@@ -996,7 +1002,7 @@ export function createTranscriptEditor(options: TranscriptEditorOptions) {
       : text.length
     seg.words = editTranslatedWords(seg, text, caret)
     seg.text = text
-    onTextChange()
+    onTextChange([index])
   }
 
   function reconcileFromSelection() {

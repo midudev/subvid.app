@@ -19,9 +19,9 @@ export function computeWaveform(audio: Float32Array, sampleRate: number): Wavefo
   // Normalize to the loud parts, ignoring the odd spike, so quiet speech
   // still reads as a shape.
   const stride = Math.max(1, Math.floor(peaks.length / 20_000))
-  const sample: number[] = []
-  for (let i = 0; i < peaks.length; i += stride) sample.push(peaks[i])
-  sample.sort((a, b) => a - b)
+  const sample = new Float32Array(Math.ceil(peaks.length / stride))
+  for (let i = 0; i < sample.length; i++) sample[i] = peaks[i * stride]
+  sample.sort()
   const reference = sample[Math.floor((sample.length - 1) * 0.995)] || 1
   for (let i = 0; i < peaks.length; i += 1)
     peaks[i] = Math.min(1, peaks[i] / reference)
