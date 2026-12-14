@@ -14,17 +14,17 @@
     "deploy": "astro build && wrangler deploy"
   },
   "dependencies": {
-    "@astrojs/cloudflare": "14.4.0",
-    "@astrojs/sitemap": "3.7.4",
+    "@astrojs/cloudflare": "14.4.11",
+    "@astrojs/sitemap": "3.7.8",
     "@ffmpeg/ffmpeg": "0.12.15",
     "@huggingface/transformers": "4.3.1",
     "@tailwindcss/vite": "4.3.3",
-    "astro": "7.4.0",
+    "astro": "7.5.1",
     "mediabunny": "1.61.5",
     "tailwind-animations": "1.0.2",
     "tailwindcss": "4.3.3"
   },
   "devDependencies": {
-    "wrangler": "4.151.0"
+    "wrangler": "4.171.0"
   }
 }
