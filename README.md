@@ -86,10 +86,9 @@ No environment variables or external services are required for local development
 | Command | Description |
 | --- | --- |
 | `pnpm dev` | Start Astro dev server at `localhost:4321` |
-| `pnpm build` | Build the production site to `./dist/` |
+| `pnpm build` | Build the Worker and assets in `.cloudflare/output/` |
 | `pnpm preview` | Preview the production build locally |
-| `pnpm preview:cf` | Build and preview with Wrangler (Cloudflare Workers runtime) |
-| `pnpm deploy` | Build and deploy to Cloudflare Workers |
+| `pnpm run deploy` | Build and deploy to Cloudflare Workers |
 
 ## Project structure
 
