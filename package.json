@@ -1,5 +1,6 @@
 {
   "name": "subvid.app",
+  "packageManager": "pnpm@11.28.2",
   "type": "module",
   "version": "0.0.1",
   "license": "PolyForm-Noncommercial-1.0.0",
