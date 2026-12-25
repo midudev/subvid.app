@@ -31,3 +31,8 @@ pnpm-debug.log*
 # AI Agents & VibeCoding artifacts
 .agents/
 .claude/
+
+.dev.vars*
+!.dev.vars.example
+!.env.example
+.cloudflare/

@@ -50,7 +50,7 @@ Everything runs client-side. Your files never leave your device.
 
 | Layer | Technology |
 | --- | --- |
-| Framework | [Astro 6](https://astro.build) (static site) |
+| Framework | [Astro 7](https://astro.build) (static site) |
 | Styling | [Tailwind CSS 4](https://tailwindcss.com) |
 | Speech recognition | [@xenova/transformers](https://www.npmjs.com/package/@xenova/transformers) (Whisper) |
 | Translation | transformers.js (NLLB-200) |
@@ -125,13 +125,13 @@ The app is a multi-stage SPA embedded in static Astro pages. Server-rendered cop
 
 ## Deployment
 
-The site is deployed as static assets on Cloudflare Workers. Configuration lives in `wrangler.jsonc`:
+Cloudflare Workers serves the static assets and routes requests through the `subvid-app` Worker. Both local deployment and Workers Builds use `cloudflare.config.ts` and the `cf` CLI.
 
 ```sh
-pnpm deploy
+pnpm run deploy
 ```
 
-You need a [Cloudflare account](https://dash.cloudflare.com) and Wrangler authenticated (`wrangler login`).
+You need a [Cloudflare account](https://dash.cloudflare.com) and `cf` authenticated (`cf auth login`).
 
 ## Adding a language
 
