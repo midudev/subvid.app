@@ -22,7 +22,7 @@ El worker de audio lee los paquetes con [AudioSampleSink](https://mediabunny.dev
 1. El detector de idioma utiliza el primer bloque con audio y compara los idiomas disponibles en el editor. Solo reutiliza la salida del encoder cuando coinciden todas las muestras del espectrograma. Si Whisper vuelve a buscar dentro del bloque, codifica el audio desplazado.
 2. Cada ventana cubre hasta 30 segundos, con 5 segundos de contexto a cada lado cuando hay habla continua. Los cortes sin solape requieren silencio digital y conservan al menos medio segundo de margen. El volumen bajo por sí solo nunca elimina voz.
 3. En una repetición prolongada, se permite un único reintento sin vocabulario y con el borde del contexto en una zona más tranquila. Se conserva el intervalo de audio que le corresponde al bloque. No se eliminan del texto las repeticiones legítimas.
-4. El campo de nombres admite 120 caracteres. Se usan hasta 48 tokens de texto como contexto anterior de Whisper. Se descartan las instrucciones con tokens de control. El contexto orienta la escritura y no garantiza que el modelo acierte todos los nombres.
+4. El campo de nombres admite 120 caracteres. Se cierra la lista con un punto si falta la puntuación final y se usan hasta 48 tokens como contexto anterior de Whisper. Se descartan las entradas con tokens de control. En las coincidencias completas se respetan las mayúsculas indicadas en la lista, sin añadir palabras ni mover sus tiempos. El contexto puede influir también en otras palabras.
 5. La vista previa muestra resultados provisionales. La unión de las ventanas y la alineación final determinan los tiempos del editor y del SRT.
 
 ## Cómo verificar cambios

@@ -7,6 +7,7 @@ import {
 } from "@huggingface/transformers"
 import { alignWords, packAttention, restoreAttention } from "../src/scripts/asr/alignment.ts"
 import { windowFeatures } from "../src/scripts/asr/features.ts"
+import { matchTermCase } from "../src/scripts/asr/vocabulary.ts"
 import { isTokenLoop, planWindows, retryWindow, SAMPLE_RATE } from "../src/scripts/asr/windows.ts"
 import { transcribeAudio } from "../src/scripts/asr/whisper.ts"
 import { computeWaveform, PEAKS_PER_SECOND } from "../src/scripts/waveform.ts"
@@ -216,7 +217,9 @@ test("optional vocabulary is context only and control tokens cannot change the d
   const pcm = new Float32Array(seconds(4)).fill(0.25)
   const peaks = peaksFor(pcm)
   for (const [vocabulary, prefix] of [
-    ["React Vite", [13, 3, 4, 9, 11, 12]],
+    ["React Vite", [13, 3, 4, 7, 9, 11, 12]],
+    ["React Vite.", [13, 3, 4, 7, 9, 11, 12]],
+    ["React!", [13, 3, 5, 9, 11, 12]],
     ["React <|es|>", [9, 11, 12]],
     ["", [9, 11, 12]],
   ]) {
@@ -244,4 +247,33 @@ test("cancelling during detection skips decoding and leaves the shared model usa
   const result = await transcribeAudio(recognizer, audio, peaks, { language: "en" })
   assert.equal(result.language, "en")
   assert.equal(result.text, " Hola mundo")
+})
+
+test("user spelling applies only to entire names without retiming or inserting words", () => {
+  const parts = [
+    " La",
+    " estación",
+    " espacial",
+    " internacional.",
+    " node",
+    ".js",
+    " y",
+    " c++",
+    ",",
+    " reactivo",
+    " y",
+    " react.",
+  ]
+  const words = parts.map((text, i) => ({ text, timestamp: [i, i + 1] }))
+  const vocabulary = "Estación, Estación Espacial Internacional, Node.js, C++, React, HTML"
+  const result = matchTermCase(vocabulary, parts.join(""), words)
+  assert.equal(result, " La Estación Espacial Internacional. Node.js y C++, reactivo y React.")
+  assert.equal(words.map((w) => w.text).join(""), result)
+  words.forEach((word, i) => {
+    assert.equal(word.text.length, parts[i].length)
+    assert.deepEqual(word.timestamp, [i, i + 1])
+  })
+  assert.equal(matchTermCase("Node.js", "nodeXjs", []), "nodeXjs")
+  assert.equal(matchTermCase("AI", "said ai", []), "said AI")
+  assert.equal(matchTermCase("react", "React.", []), "React.")
 })

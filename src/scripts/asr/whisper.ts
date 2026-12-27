@@ -6,6 +6,7 @@ import {
 } from "@huggingface/transformers"
 import { LANGS } from "../languages.ts"
 import { alignWords, packAttention, restoreAttention } from "./alignment.ts"
+import { matchTermCase } from "./vocabulary.ts"
 import { windowFeatures } from "./features.ts"
 import { type AudioWindow, isTokenLoop, planWindows, retryWindow, SAMPLE_RATE } from "./windows.ts"
 
@@ -135,7 +136,10 @@ function promptFor({ model, tokenizer }: Recognizer, language: string, vocabular
   const config = model._prepare_generation_config(null, { language, return_timestamps: true })
   if (!Number.isInteger(start) || !config.eos_token_id) return
   const limit = Array.isArray(config.eos_token_id) ? config.eos_token_id[0] : config.eos_token_id
-  const ids = tokenizer.encode(" " + vocabulary.trim(), { add_special_tokens: false })
+  // End the previous text as a sentence so decoding begins a fresh one.
+  const terms = vocabulary.trim()
+  const context = /[.!?…。！？؟]$/u.test(terms) ? terms : terms + "."
+  const ids = tokenizer.encode(" " + context, { add_special_tokens: false })
   if (!ids.length || ids.some((id) => id >= limit)) return
   return [start, ...ids.slice(0, 48), ...model._retrieve_init_tokens(config)]
 }
@@ -299,5 +303,10 @@ export async function transcribeAudio(
       input_features.dispose()
     }
   }
-  return { text: text.join(""), chunks, language: language ?? null }
+  const transcript = text.join("")
+  return {
+    text: prompt && vocabulary ? matchTermCase(vocabulary, transcript, chunks) : transcript,
+    chunks,
+    language: language ?? null,
+  }
 }

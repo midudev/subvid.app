@@ -17,7 +17,7 @@ const specials = [
   "<|startofprev|>",
   "<|notimestamps|>",
 ]
-const vocab = ["[UNK]", "ĠHola", "Ġmundo", "ĠReact", "ĠVite", "!", ",", "Ġtest", ...specials]
+const vocab = ["[UNK]", "ĠHola", "Ġmundo", "ĠReact", "ĠVite", "!", ",", ".", ...specials]
 const tokenizerJSON = {
   post_processor: null,
   normalizer: null,
