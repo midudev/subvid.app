@@ -1,151 +1,47 @@
-# Fix: Whisper Transcription Fallback WebGPU → WASM/CPU
+# Transcripción local con Whisper Base
 
-> **Actualización (octubre 2026).** Ya no se fuerza fp32 en CPU. `src/scripts/transcriber.worker.ts` elige el modelo según el dispositivo:
->
-> - **WebGPU con `shader-f16`**: encoder fp16 + decoder q4f16 (110 MB). Unas 2 veces más rápido que en CPU.
-> - **CPU (WASM)**: q8 (77 MB en lugar de 291 MB) y el build normal de ONNX Runtime (14 MB en lugar de los 27 MB del `asyncify`).
-> - Si WebGPU falla al cargar o a mitad de la transcripción, se recarga el modelo en WASM y se reintenta.
->
-> El error `TransposeDQWeightsForMatMulNBits` de Firefox viene de los pesos `MatMulNBits` de los modelos **q4** en el backend WASM. Los modelos **q8** usan `MatMulInteger`, así que no les afecta. Por eso en CPU se usa q8 y nunca q4.
->
-> Mediciones con whisper-base (Chromium y WebKit en Apple Silicon): voz en inglés de 45 s, WER 1,5 % con fp32, 1,5 % con q8 y 0,7 % con fp16/q4f16. Voz en español, WER 17,5 % con fp32 y 15,3 % con q8. Transcribir 3 min de audio: 47 s con fp32 en WASM, 51 s con q8 en WASM y 23 s con fp16/q4f16 en WebGPU.
+La aplicación usa [Xenova/whisper-base](https://huggingface.co/Xenova/whisper-base) y Transformers.js 4.3.1. El audio, el vocabulario opcional y la transcripción se procesan en el dispositivo.
 
-## Problema
+## Elección del modelo
 
-Se reportaron múltiples errores al generar subtítulos en diferentes navegadores:
+| Entorno | Pesos de Whisper | Descarga aproximada de pesos |
+| --- | --- | ---: |
+| WebGPU con `shader-f16` | Encoder fp16 y decoder q4f16 | 110 MB |
+| Firefox, CPU o recuperación de un fallo de GPU | WASM q8 | 77 MB |
 
-1. **Firefox**: 
-   ```
-   ERROR_CODE: 1, ERROR_MESSAGE: qdq_actions.cc:137 TransposeDQWeightsForMatMulNBits 
-   Missing required scale: model.decoder.embed_tokens.weight_merged_0_scale
-   ```
+Los tamaños excluyen el motor ONNX, el tokenizador y los modelos de traducción. La alternativa fp32 para CPU ocupa unos 291 MB. En las tres demos de este repositorio no redujo la tasa de error frente a q8 en la prueba nativa de diciembre de 2026.
 
-2. **Chrome sin WebGPU habilitado**:
-   ```
-   no available backend found. ERR: [webgpu] Error: Failed to get GPU adapter
-   ```
+- Firefox usa WASM porque en pruebas anteriores el decoder de WebGPU se quedaba bloqueado tras detectar el idioma. En WASM se evita q4 por el error `TransposeDQWeightsForMatMulNBits Missing required scale`.
+- Si WebGPU falla, el cliente reemplaza el worker y vuelve a intentarlo en CPU. Si el worker devuelve el audio, se reutiliza el mismo búfer. Si se bloquea y hay que terminarlo, se vuelve a extraer el audio.
+- Los workers de voz y traducción usan la misma URL de ONNX Runtime en CPU. Las cabeceras COOP y COEP de `public/_headers` permiten usar varios hilos en navegadores compatibles. Comprueba `crossOriginIsolated` en la página y conserva CORS en los recursos externos.
 
-3. **Error durante transcripción**:
-   ```
-   failed to call OrtRun(). ERROR_CODE: 1, ERROR_MESSAGE: 
-   Failed to execute 'mapAsync' on 'GPUBuffer': A valid external Instance reference no longer exists
-   ```
+## Decisiones que afectan a la calidad
 
-## Causa Raíz
+El worker de audio lee los paquetes con [AudioSampleSink](https://mediabunny.dev/guide/media-sinks). Conserva el inicio de la pista respecto al vídeo, respeta las pausas y filtra antes de reducir a 16 kHz. El SRT y la forma de onda comparten ese origen temporal. Un vídeo sin audio o una pista en silencio digital no necesitan los pesos de Whisper.
 
-Dos problemas combinados:
+1. El detector de idioma utiliza el primer bloque con audio y compara los idiomas disponibles en el editor. Solo reutiliza la salida del encoder cuando coinciden todas las muestras del espectrograma. Si Whisper vuelve a buscar dentro del bloque, codifica el audio desplazado.
+2. Cada ventana cubre hasta 30 segundos, con 5 segundos de contexto a cada lado cuando hay habla continua. Los cortes sin solape requieren silencio digital y conservan al menos medio segundo de margen. El volumen bajo por sí solo nunca elimina voz.
+3. En una repetición prolongada, se permite un único reintento sin vocabulario y con el borde del contexto en una zona más tranquila. Se conserva el intervalo de audio que le corresponde al bloque. No se eliminan del texto las repeticiones legítimas.
+4. El campo de nombres admite 120 caracteres. Se usan hasta 48 tokens de texto como contexto anterior de Whisper. Se descartan las instrucciones con tokens de control. El contexto orienta la escritura y no garantiza que el modelo acierte todos los nombres.
+5. La vista previa muestra resultados provisionales. La unión de las ventanas y la alineación final determinan los tiempos del editor y del SRT.
 
-1. **Modelos cuantizados incompatibles**: Por defecto, transformers.js descarga modelos cuantizados (q4, q8) que tienen problemas con ONNX Runtime en ciertos navegadores, causando errores como `TransposeDQWeightsForMatMulNBits Missing required scale`.
+## Cómo verificar cambios
 
-2. **Falta de fallback robusto**: El código anterior intentaba usar WebGPU cuando estaba disponible, pero no tenía fallback a WASM/CPU cuando:
-   - WebGPU no está disponible (Chrome sin flag `--enable-unsafe-webgpu`)
-   - Los modelos cuantizados son incompatibles (Firefox con ciertos modelos ONNX)
-   - Ocurren errores durante la transcripción (referencias GPU inválidas)
+Desde la raíz, con las dependencias instaladas, Bun y FFmpeg disponibles, ejecuta las pruebas locales y la comparación opcional con pesos reales.
 
-## Solución Implementada
-
-Se modificó `src/scripts/transcriber.worker.ts` para implementar un sistema de fallback automático similar al ya existente en `translation.worker.ts`.
-
-### Cambios Clave
-
-1. **Forzar modelos fp32 no cuantizados** (líneas 43-48, 70-75, 108-113):
-   ```typescript
-   dtype: {
-     encoder_model: "fp32",
-     decoder_model_merged: "fp32",
-   }
-   ```
-   Esto evita que se descarguen modelos cuantizados problemáticos.
-
-2. **Variables de estado** (líneas 20-21):
-   ```typescript
-   let recognizerDevice: "webgpu" | "wasm" = "wasm";
-   let recognizerModel: string = "";
-   ```
-
-3. **Fallback en carga del modelo** (líneas 36-76):
-   - Intenta WebGPU primero si está habilitado
-   - Si falla, automáticamente carga en WASM/CPU
-   - No lanza error, solo continúa con el backend disponible
-
-4. **Fallback durante transcripción** (líneas 82-117):
-   - Si la transcripción falla en WebGPU, recarga el modelo en WASM/CPU
-   - Reintenta la operación automáticamente
-   - Solo lanza error si también falla en WASM/CPU
-
-5. **Logging mejorado**:
-   ```javascript
-   console.info("[ASR] attempting to load Whisper on WebGPU");
-   console.warn("[ASR] WebGPU failed, falling back to WASM/CPU:", errorMsg);
-   console.info("[ASR] Whisper loaded successfully on WASM/CPU");
-   ```
-
-## Resultado
-
-✅ **Firefox**: Usa modelos fp32 compatibles en WASM/CPU
-✅ **Chrome sin WebGPU**: Fallback silencioso a WASM/CPU con modelos fp32
-✅ **Errores GPU durante transcripción**: Se recupera automáticamente
-✅ **Modelos cuantizados**: Ya no se descargan, evitando errores ONNX
-✅ **UX**: Sin errores crudos visibles al usuario
-⚠️ **Trade-off**: Modelos fp32 son ~3-4x más grandes que cuantizados pero funcionan universalmente
-
-## Testing Recomendado
-
-1. **Firefox** (cualquier versión):
-   - Subir video → Configurar subtítulos → Generar
-   - Verificar en consola: `[ASR] loading Whisper on WASM/CPU backend`
-
-2. **Chrome sin WebGPU**:
-   - Cerrar Chrome
-   - Abrir sin el flag `--enable-unsafe-webgpu`
-   - Generar subtítulos
-   - Verificar fallback automático en consola
-
-3. **Chrome con WebGPU**:
-   - Abrir con `--enable-unsafe-webgpu`
-   - Verificar: `[ASR] Whisper loaded successfully on WebGPU`
-
-## Archivos Modificados
-
-- `src/scripts/transcriber.worker.ts` - Añadido sistema de fallback robusto
-
-## Build
-
-```bash
-pnpm install
-pnpm run build
+```sh
+bun run build
+bun check
+bun lint --all
+bun test
+bun scripts/benchmark-whisper.mjs --long
+WHISPER_DTYPE=fp32 bun scripts/benchmark-whisper.mjs
 ```
 
-Build exitoso confirmado el 2026-06-07.
+Las pruebas automáticas usan las implementaciones reales de Transformers.js con sesiones ONNX deterministas y sin descargas. Al actualizar la librería, revisa las firmas de los métodos internos de generación y alineación de `src/scripts/asr/whisper.ts`. Las pruebas comparan los espectrogramas, la selección de cabezas de atención y las marcas de tiempo con la versión instalada.
 
-## Detalles Técnicos
+El benchmark descarga los pesos la primera vez. Para usar una copia local, pasa como argumento el directorio del modelo con sus archivos de configuración, tokenizador y carpeta `onnx/`. El script calcula la mediana de tres ejecuciones en CPU nativa tras el calentamiento. Excluye la descarga y la conversión del archivo. Compara el idioma, las palabras, los tiempos y la tasa de error de palabra (WER) frente a una referencia manual que normaliza números y puntuación.
 
-### ¿Por qué especificar dtype?
+La opción `--long` añade una ejecución con la demo de la estación espacial repetida hasta unos 77 segundos. La prueba atraviesa cuatro ventanas y contiene nueve saludos. En esta prueba de estrés interesa que desaparezcan las frases inventadas sin perder saludos reales. La WER puede superar el 100 % cuando hay muchas inserciones. Los resultados de estas muestras pequeñas no son una medida general de precisión.
 
-Por defecto, transformers.js v4 intenta descargar modelos en este orden de prioridad:
-1. `q4` (4-bit cuantizado) - más pequeño
-2. `q8` (8-bit cuantizado)
-3. `fp16` (16-bit half precision)
-4. `fp32` (32-bit full precision) - más grande pero más compatible
-
-Los modelos cuantizados tienen problemas conocidos:
-- **Firefox**: ONNX Runtime no soporta ciertos operadores cuantizados
-- **WebGPU**: Operadores q8/q4 pueden fallar con `mapAsync` errors
-- **CPU/WASM**: Algunos kernels cuantizados no están implementados
-
-Al forzar `dtype: { encoder_model: "fp32", decoder_model_merged: "fp32" }`, garantizamos compatibilidad universal a costa de mayor tamaño de descarga.
-
-### Tamaños de modelo Whisper-base
-
-| Formato | Tamaño | Compatibilidad |
-|---------|--------|----------------|
-| q4 | ~40 MB | ❌ Errores en Firefox/algunos GPUs |
-| q8 | ~75 MB | ⚠️ Puede fallar en WebGPU |
-| fp16 | ~150 MB | ⚠️ No disponible para CPU en algunos navegadores |
-| fp32 | ~300 MB | ✅ Universal |
-
-### Referencias
-
-- [Transformers.js dtype guide](https://huggingface.co/docs/transformers.js/guides/dtypes)
-- [Issue #1317: WebGPU q8 decoders](https://github.com/huggingface/transformers.js/issues/1317)
-- [Whisper-base model card](https://huggingface.co/Xenova/whisper-base)
+Para validar en navegador, prueba también un cambio de archivo durante la vista previa, un archivo en silencio, la entrada de vocabulario, los dos idiomas de la interfaz y una exportación con audio. Mide el tiempo del worker con el modelo ya cargado y por separado el coste de la primera descarga.

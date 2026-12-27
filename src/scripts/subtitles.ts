@@ -80,20 +80,21 @@ export function findSegmentIndexAt(
 }
 
 export function formatSrtTime(seconds: number): string {
-  const c = Math.max(0, Number.isFinite(seconds) ? seconds : 0)
-  const h = Math.floor(c / 3600)
-  const m = Math.floor((c % 3600) / 60)
-  const s = Math.floor(c % 60)
-  const ms = Math.floor((c - Math.floor(c)) * 1000)
+  // Round once, before splitting units. 7.38 - 7 is slightly below 0.38.
+  const total = Number.isFinite(seconds) ? Math.max(0, Math.round(seconds * 1000)) : 0
+  const h = Math.floor(total / 3600000)
+  const m = Math.floor(total / 60000) % 60
+  const s = Math.floor(total / 1000) % 60
+  const ms = total % 1000
   const p = (n: number, l = 2) => String(n).padStart(l, "0")
   return `${p(h)}:${p(m)}:${p(s)},${p(ms, 3)}`
 }
 
 export function formatClock(seconds: number): string {
-  const c = Math.max(0, Number.isFinite(seconds) ? seconds : 0)
-  const m = Math.floor(c / 60)
-  const s = Math.floor(c % 60)
-  const cs = Math.round((c - Math.floor(c)) * 100)
+  const total = Number.isFinite(seconds) ? Math.max(0, Math.round(seconds * 100)) : 0
+  const m = Math.floor(total / 6000)
+  const s = Math.floor(total / 100) % 60
+  const cs = total % 100
   const p = (n: number) => String(n).padStart(2, "0")
   return `${m}:${p(s)}.${p(cs)}`
 }
@@ -122,13 +123,12 @@ function nearestRunEdge(
   let hi = runs.length
   while (lo < hi) {
     const mid = (lo + hi) >>> 1
-    if (runs[mid].end < time - before) lo = mid + 1
+    if (runs[mid][edge] < time - before) lo = mid + 1
     else hi = mid
   }
   for (let i = lo; i < runs.length; i++) {
-    const run = runs[i]
-    if (run.start > time + after) break
-    const value = edge === "start" ? run.start : run.end
+    const value = runs[i][edge]
+    if (value > time + after) break
     const distance = Math.abs(value - time)
     if (!best || distance < best.distance) best = { value, distance }
   }
@@ -137,62 +137,80 @@ function nearestRunEdge(
 
 function refineSegmentsWithSpeechRuns(
   segments: SubtitleSegment[],
-  { runs, duration: audioEnd = Infinity }: NormalizeSegmentsOptions,
+  { runs = [], duration }: NormalizeSegmentsOptions,
 ) {
-  if (!runs?.length) return segments
-
-  const refined = segments.map((segment) => {
+  const audioEnd = duration && duration > 0 ? duration : Infinity
+  for (const segment of segments) {
     const startEdge = nearestRunEdge(runs, segment.start, "start", 0.35, 0.65)
     const endEdge = nearestRunEdge(runs, segment.end, "end", 0.65, 0.35)
-    const start =
-      startEdge == null ? segment.start : Math.max(0, startEdge - 0.04)
-    const end =
-      endEdge == null ? segment.end : Math.min(audioEnd, endEdge + 0.08)
-    const next = {
-      ...segment,
-      start,
-      end: Math.max(start + 0.35, end),
-    }
-    if (next.words?.length) {
-      next.words = next.words.map((word) => ({ ...word }))
-      next.words[0].start = next.start
-      next.words[next.words.length - 1].end = next.end
-    }
-    return next
-  })
-
-  for (let i = 1; i < refined.length; i += 1) {
-    const previous = refined[i - 1]
-    const current = refined[i]
-    if (current.start > previous.end) continue
-    const boundary = (previous.end + current.start) / 2
-    previous.end = Math.max(previous.start + 0.25, boundary - 0.01)
-    current.start = Math.min(current.end - 0.25, previous.end + 0.02)
+    const first = segment.words?.[0]
+    const last = segment.words?.at(-1)
+    // An energy threshold can miss quiet words. Never snap past them.
+    if (startEdge != null && (!first || startEdge - 0.04 < first.end))
+      segment.start = startEdge - 0.04
+    if (endEdge != null && (!last || endEdge + 0.08 > last.start))
+      segment.end = endEdge + 0.08
+    segment.start = Math.max(0, Math.min(segment.start, audioEnd - 0.08))
+    segment.end = Math.min(audioEnd, Math.max(segment.start + 0.35, segment.end))
   }
 
-  return refined
+  for (let i = 1; i < segments.length; i++) {
+    const previous = segments[i - 1]
+    const current = segments[i]
+    if (current.start >= previous.end) continue
+    const span = current.end - previous.start
+    if (span <= 0) continue
+    const gap = Math.min(0.02, span / 10)
+    const min = Math.min(0.25, (span - gap) / 2)
+    const boundary = (previous.end + current.start - gap) / 2
+    previous.end = Math.max(previous.start + min, Math.min(boundary, current.end - min - gap))
+    current.start = previous.end + gap
+  }
+
+  // Resolve word bounds only after neighboring lines have their final times.
+  // These are newly assembled ASR words, never the caller's input chunks.
+  for (const segment of segments) {
+    const { words, start, end } = segment
+    if (!words?.length) continue
+    // Reserve one Whisper tick per remaining word, less for very short
+    // clips. Keep existing pauses when the observed bounds already fit.
+    const tick = Math.min(0.02, (end - start) / words.length)
+    let cursor = start
+    for (const [i, word] of words.entries()) {
+      const remaining = words.length - i - 1
+      const latestEnd = end - remaining * tick
+      word.start = i ? Math.max(cursor, Math.min(word.start, latestEnd - tick)) : start
+      word.end = remaining
+        ? Math.min(latestEnd, Math.max(word.start + tick, Math.min(word.end, words[i + 1].start)))
+        : end
+      cursor = word.end
+    }
+  }
+  return segments
 }
 
-function normalizedRange(chunk: any, index: number) {
+type SpeechChunk = { text?: string; timestamp?: (number | null)[] }
+
+function normalizedRange(chunk: SpeechChunk, index: number) {
   const range = Array.isArray(chunk?.timestamp)
     ? chunk.timestamp
     : [index * 2, index * 2 + 2]
-  const start = Number.isFinite(range[0]) ? range[0] : index * 2
-  const end = Number.isFinite(range[1]) ? range[1] : start + 2
+  const start = Number.isFinite(range[0]) ? range[0]! : index * 2
+  const end = Number.isFinite(range[1]) ? range[1]! : start + 2
   return {
     start,
     end: Math.max(start + 0.08, end),
   }
 }
 
-function normalizeWordChunk(chunk: any, index: number): SubtitleWord | null {
+function normalizeWordChunk(chunk: SpeechChunk, index: number): SubtitleWord | null {
   const text = String(chunk?.text || "").trim()
   if (!text) return null
   const { start, end } = normalizedRange(chunk, index)
   return { start, end, text }
 }
 
-function isWordLevelChunks(chunks: any[]) {
+function isWordLevelChunks(chunks: SpeechChunk[]) {
   const textChunks = chunks
     .map((chunk) => String(chunk?.text || "").trim())
     .filter(Boolean)
@@ -219,8 +237,8 @@ function appendWordText(text: string, word: string) {
 function shouldJoinWithoutSpace(previous: string, next: string) {
   const cjk = /[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\uac00-\ud7af]/
   return (
-    /^[,.;:!?%\)\]\}\u2026]/.test(next) ||
-    /[(\[\{]$/.test(previous) ||
+    /^[,.;:!?%)\]}\u2026]/.test(next) ||
+    /[([{]$/.test(previous) ||
     (cjk.test(previous.at(-1) || "") && cjk.test(next.charAt(0)))
   )
 }
@@ -253,49 +271,66 @@ function lineLimitsForAspectRatio(aspectRatio: number) {
   }
 }
 
-function normalizeWordLevelSegments(chunks: any[], aspectRatio = 16 / 9): SubtitleSegment[] {
+function normalizeWordLevelSegments(chunks: SpeechChunk[], aspectRatio = 16 / 9): SubtitleSegment[] {
   const { maxChars, maxWords } = lineLimitsForAspectRatio(aspectRatio)
-  const words = chunks
+  const ordered = chunks
     .map((chunk, index) => normalizeWordChunk(chunk, index))
     .filter((word): word is SubtitleWord => !!word)
     .sort((a, b) => a.start - b.start)
 
-  const segments: SubtitleSegment[] = []
-  let line: SubtitleWord[] = []
-  const flush = () => {
-    if (!line.length) return
-    segments.push(buildWordSegment(line))
-    line = []
+  const words: SubtitleWord[] = []
+  for (const word of ordered) {
+    // Whisper can split "6,000" into "6" and ",000". Treat the number
+    // as one highlight and one cut, even at a subtitle line break.
+    const prev = words.at(-1)
+    if (prev && word.start - prev.end <= SILENCE_BREAK_SECONDS &&
+        /\p{N}$/u.test(prev.text) && /^[.,:\u066b\u066c]\p{N}/u.test(word.text)) {
+      prev.text += word.text
+      prev.end = Math.max(prev.end, word.end)
+    } else words.push(word)
   }
 
-  words.forEach((word) => {
-    if (line.length) {
-      const previousWord = line[line.length - 1]
-      const silenceBefore = word.start - previousWord.end
-      const nextText = wordsText([...line, word])
-      const nextDuration = word.end - line[0].start
-      const shouldBreak =
-        silenceBefore > SILENCE_BREAK_SECONDS ||
-        line.length >= maxWords ||
-        nextText.length > maxChars ||
-        nextDuration > 5.2
-      if (shouldBreak) flush()
+  // Score at most eight possible endings per word, including the cost of
+  // the remaining lines. Greedily filling each line can leave a single
+  // word on screen for a fraction of a second at the end of a sentence.
+  const costs = new Float64Array(words.length + 1)
+  const lengths = new Uint8Array(words.length)
+  const sentenceEnd = /[.!?…。？！؟]["'”’»)]?$/u
+  const weakEnd = /^(the|a|an|to|of|in|and|or|but|el|la|los|las|un|una|de|del|al|en|y|o|para|con)$/i
+  for (let i = words.length - 1; i >= 0; i--) {
+    let line = ""
+    let crossed = 0
+    costs[i] = Infinity
+    for (let j = i; j < Math.min(i + maxWords, words.length); j++) {
+      const word = words[j]
+      const duration = word.end - words[i].start
+      line = appendWordText(line, word.text)
+      if (j > i && (line.length > maxChars || duration > 5.2)) break
+      const next = words[j + 1]
+      const gap = next ? next.start - word.end : Infinity
+      const stop = sentenceEnd.test(word.text)
+      const pause = gap > SILENCE_BREAK_SECONDS
+      const short = Math.max(0, 0.9 - duration)
+      let cost = costs[j + 1] + 1 + (1 - line.length / maxChars) ** 2 + crossed
+      cost += short * 2 + (j === i ? 0.7 : 0)
+      if (!pause && !stop) {
+        if (weakEnd.test(word.text)) cost += 1
+        if (/[,;:，、؛]$/.test(word.text) || /^(and|but|or|y|pero|o)$/i.test(next.text)) cost -= 0.5
+        cost -= Math.max(0, gap)
+      }
+      if (j === i || cost < costs[i]) {
+        costs[i] = cost
+        lengths[i] = j + 1 - i
+      }
+      if (pause) break
+      if (stop) crossed += 2
     }
+  }
 
-    line.push(word)
-
-    const text = wordsText(line)
-    const duration = line[line.length - 1].end - line[0].start
-    if (
-      /[.!?\u2026]$/.test(word.text) &&
-      line.length >= 3 &&
-      duration >= 1.1 &&
-      text.length >= 18
-    )
-      flush()
-  })
-
-  flush()
+  const segments: SubtitleSegment[] = []
+  for (let i = 0; i < words.length; i += lengths[i]) {
+    segments.push(buildWordSegment(words.slice(i, i + lengths[i])))
+  }
   return segments
 }
 
@@ -482,12 +517,12 @@ export function editTranslatedWords(
 }
 
 export function normalizeSegments(
-  output: any,
+  output: { chunks?: SpeechChunk[]; text?: string } | null,
   options: NormalizeSegmentsOptions = {},
 ): SubtitleSegment[] {
   if (!output || !Array.isArray(output.chunks)) {
     const text = output?.text?.trim()
-    return text ? [{ start: 0, end: 6, text }] : []
+    return text ? [{ start: 0, end: Math.min(options.duration ?? 6, 6), text }] : []
   }
   if (isWordLevelChunks(output.chunks)) {
     return refineSegmentsWithSpeechRuns(
@@ -497,7 +532,7 @@ export function normalizeSegments(
   }
 
   const segments = output.chunks
-    .map((chunk: any, index: number) => {
+    .map((chunk: SpeechChunk, index: number) => {
       const { start, end } = normalizedRange(chunk, index)
       return {
         start,

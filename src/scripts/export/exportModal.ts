@@ -1,6 +1,12 @@
 import { $ } from "@/scripts/dom.ts"
 
-export function createExportModal({ ui, tt, isExporting }: any) {
+import type { AppUi } from "@/scripts/ui.ts"
+
+export function createExportModal({ ui, tt, isExporting }: {
+  ui: AppUi
+  tt: (path: string) => string
+  isExporting: () => boolean
+}) {
   const EXPORT_STEPS = [
     { id: "prepare", label: tt("exportSteps.prepare") },
     { id: "render", label: tt("exportSteps.render") },

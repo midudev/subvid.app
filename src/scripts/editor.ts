@@ -40,7 +40,7 @@ export type AppState = {
 type EditorContext = {
   ui: AppUi;
   tt: (path: string, vars?: Record<string, unknown>) => string;
-  I18N: any;
+  I18N: typeof import("@/scripts/i18n.ts").I18N;
   langName: (code: string) => string;
   state: AppState;
   currentSegments: () => Segment[];
@@ -118,9 +118,6 @@ export function createEditor(ctx: EditorContext) {
     onSelectTrack: (lang) => editorSegmentsController.selectLang(lang),
   });
 
-  let editorSegmentsController: ReturnType<
-    typeof createEditorSegmentsController
-  >;
   const { renderTimeline, updateCaption, setWaveform, updateBlockText, mediaDuration } =
     createTimelineController({
       ui,
@@ -186,7 +183,7 @@ export function createEditor(ctx: EditorContext) {
     },
   });
 
-  editorSegmentsController = createEditorSegmentsController({
+  const editorSegmentsController = createEditorSegmentsController({
     ui,
     tt,
     langName: ctx.langName,

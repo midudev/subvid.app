@@ -125,6 +125,8 @@ export const ui = {
         "Keep the detected original text next to the translated subtitles.",
       wordAnimation: "Animate by word",
       wordAnimationHint: "Highlight each word while the video plays.",
+      vocabulary: "Names and terms (optional)",
+      vocabularyHint: "Separate terms with commas to help Whisper spell them correctly.",
       generate: "Generate subtitles",
       preparing: "Preparing\u2026",
     },
@@ -247,15 +249,15 @@ export const ui = {
       segEmpty: "Generate subtitles to edit them here.",
       steps: {
         loadingFfmpeg: "Step 1/5 \u00B7 Loading FFmpeg\u2026",
-        readingVideo: "Step 2/5 \u00B7 Reading video file\u2026",
         extractingAudio: "Step 2/5 \u00B7 Extracting audio track\u2026",
-        readingAudio: "Step 3/5 \u00B7 Reading audio\u2026",
         decodingAudio: "Step 3/5 \u00B7 Decoding audio\u2026",
         preparing: "Preparing\u2026",
         loadingSpeech: "Step 4/5 \u00B7 Loading speech model\u2026",
         downloadingSpeech:
           "Step 4/5 \u00B7 Downloading speech model\u2026 {meta}",
         transcribing: "Step 4/5 \u00B7 Transcribing\u2026",
+        transcribingBlock: "Step 4/5 · Transcribing part {current} of {total}",
+        retryingSpeech: "Step 4/5 · Retrying transcription on the CPU…",
         buildingLines: "Step 5/5 \u00B7 Building subtitle lines\u2026",
         downloadingTranslation:
           "Step 5/5 \u00B7 Downloading translation model\u2026",
@@ -265,7 +267,9 @@ export const ui = {
         translationFallback:
           "Chrome translation is taking too long. Loading the local translation model\u2026",
       },
-      noSpeech: "No speech detected in the video.",
+      noAudio: "This video has no audio track. Choose a video with sound.",
+      audioDecodeError: "Couldn’t read this audio track. Try another file.",
+      noSpeech: "No speech detected. Check the audio or try another file.",
       speechLoadError:
         "Couldn’t load Whisper. Check your connection and try generating subtitles again.",
       genError: "Error during generation.",
@@ -311,8 +315,6 @@ export const ui = {
         preparingVideo: "Preparing the video\u2026",
         recordingAudio:
           "Compatibility mode: recording video with subtitles\u2026",
-        recordingNoAudio:
-          "Compatibility mode: recording video with subtitles (no audio)\u2026",
         keepTabActive:
           "Keep this tab active: compatibility mode plays the video once.",
         webcodecsFallbackNotice: "Using compatibility mode for this export.",
@@ -333,6 +335,7 @@ export const ui = {
         formatNotSupported:
           "This browser cannot export {format} in compatibility mode. Try the other format or use desktop Chrome/Edge.",
         recordStart: "Couldn't start the video recording.",
+        recordFailed: "The recording stopped or lost its audio. Try the other export format.",
         playbackBlocked:
           "The browser blocked the playback needed to record. Please try again.",
         webcodecsFailed: "WebCodecs export failed: {error}.",
@@ -483,6 +486,8 @@ export const ui = {
         "Mantén el texto original detectado junto a los subtítulos traducidos.",
       wordAnimation: "Animar por palabra",
       wordAnimationHint: "Resalta cada palabra mientras se reproduce el vídeo.",
+      vocabulary: "Nombres y términos (opcional)",
+      vocabularyHint: "Separa los términos con comas para ayudar a Whisper a escribirlos bien.",
       generate: "Generar subtítulos",
       preparing: "Preparando\u2026",
     },
@@ -606,15 +611,15 @@ export const ui = {
       segEmpty: "Genera subtítulos para editarlos aquí.",
       steps: {
         loadingFfmpeg: "Paso 1/5 \u00B7 Cargando FFmpeg\u2026",
-        readingVideo: "Paso 2/5 \u00B7 Leyendo el archivo de vídeo\u2026",
         extractingAudio: "Paso 2/5 \u00B7 Extrayendo la pista de audio\u2026",
-        readingAudio: "Paso 3/5 \u00B7 Leyendo el audio\u2026",
         decodingAudio: "Paso 3/5 \u00B7 Decodificando el audio\u2026",
         preparing: "Preparando\u2026",
         loadingSpeech: "Paso 4/5 \u00B7 Cargando el modelo de voz\u2026",
         downloadingSpeech:
           "Paso 4/5 \u00B7 Descargando el modelo de voz\u2026 {meta}",
         transcribing: "Paso 4/5 \u00B7 Transcribiendo\u2026",
+        transcribingBlock: "Paso 4/5 · Transcribiendo parte {current} de {total}",
+        retryingSpeech: "Paso 4/5 · Reintentando la transcripción con la CPU…",
         buildingLines: "Paso 5/5 \u00B7 Creando las líneas de subtítulos\u2026",
         downloadingTranslation:
           "Paso 5/5 \u00B7 Descargando el modelo de traducción\u2026",
@@ -624,7 +629,9 @@ export const ui = {
         translationFallback:
           "La traducción de Chrome está tardando demasiado. Cargando el modelo local de traducción\u2026",
       },
-      noSpeech: "No se detectó voz en el vídeo.",
+      noAudio: "Este vídeo no tiene pista de audio. Elige un vídeo con sonido.",
+      audioDecodeError: "No se ha podido leer la pista de audio. Prueba con otro archivo.",
+      noSpeech: "No se detectó voz. Comprueba el audio o prueba con otro archivo.",
       speechLoadError:
         "No se pudo cargar Whisper. Comprueba tu conexión y vuelve a generar los subtítulos.",
       genError: "Error durante la generación.",
@@ -671,8 +678,6 @@ export const ui = {
         preparingVideo: "Preparando el vídeo\u2026",
         recordingAudio:
           "Modo compatibilidad: grabando el vídeo con subtítulos\u2026",
-        recordingNoAudio:
-          "Modo compatibilidad: grabando el vídeo con subtítulos (sin audio)\u2026",
         keepTabActive:
           "Mantén esta pestaña activa: el modo compatibilidad reproduce el vídeo una vez.",
         webcodecsFallbackNotice:
@@ -696,6 +701,7 @@ export const ui = {
         formatNotSupported:
           "Este navegador no puede exportar {format} en modo compatibilidad. Prueba el otro formato o usa Chrome/Edge de escritorio.",
         recordStart: "No se pudo iniciar la grabación del vídeo.",
+        recordFailed: "La grabación se interrumpió o perdió el audio. Prueba con el otro formato de exportación.",
         playbackBlocked:
           "El navegador bloqueó la reproducción necesaria para grabar. Inténtalo de nuevo.",
         webcodecsFailed: "Error en la exportación con WebCodecs: {error}.",

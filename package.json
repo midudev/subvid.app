@@ -20,14 +20,15 @@
     "@astrojs/sitemap": "3.7.8",
     "@ffmpeg/ffmpeg": "0.12.15",
     "@huggingface/transformers": "4.3.1",
+    "@mediabunny/aac-encoder": "1.66.8",
     "@tailwindcss/vite": "4.3.3",
     "astro": "7.5.1",
-    "mediabunny": "1.61.5",
+    "mediabunny": "1.66.8",
     "tailwind-animations": "1.0.2",
     "tailwindcss": "4.3.3"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "^2.0.3",
-    "cf": "^1.2.0"
+    "cf": "^1.4.0"
   }
 }

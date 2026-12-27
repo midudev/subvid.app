@@ -18,7 +18,7 @@ export const MARIAN_TRANSLATION_MODELS: Record<string, string> = {
   "ru:en": "Xenova/opus-mt-ru-en",
 }
 
-export const LANGS = {
+export const LANGS: Record<string, { label: string; nllb: string }> = {
   en: { label: "English", nllb: "eng_Latn" },
   es: { label: "Spanish", nllb: "spa_Latn" },
   fr: { label: "French", nllb: "fra_Latn" },

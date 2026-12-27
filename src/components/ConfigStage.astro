@@ -66,6 +66,22 @@ const t = useTranslations(Astro.currentLocale)
       </span>
     </label>
 
+    <details class="config-vocabulary">
+      <summary>{t.config.vocabulary}</summary>
+      <input
+        id="vocabulary"
+        type="text"
+        dir="auto"
+        maxlength="120"
+        autocomplete="off"
+        spellcheck="false"
+        placeholder="React, Vite, JavaScript"
+        aria-label={t.config.vocabulary}
+        aria-describedby="vocabulary-hint"
+      />
+      <small id="vocabulary-hint">{t.config.vocabularyHint}</small>
+    </details>
+
     <button id="transcribe-btn" class="btn-primary btn-block" type="button">
       {t.config.generate}
     </button>
@@ -86,6 +102,7 @@ const t = useTranslations(Astro.currentLocale)
       >
         <div id="config-progress-fill" class="gen-fill"></div>
       </div>
+      <p class="gen-partial" id="config-partial" dir="auto"></p>
     </div>
 
     <p id="config-error" class="gen-error" role="alert" hidden></p>

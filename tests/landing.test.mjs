@@ -23,11 +23,14 @@ test("the landing pages defer localized controls and serve responsive posters", 
     const hash = createHash("sha256").update(content).digest("hex").slice(0, 16)
     assert.equal(match[1], `_astro/session-${hash}.txt`)
     assert.match(content, /id="stage-config"/)
+    assert.match(content, /id="vocabulary"/)
+    assert.match(content, /id="config-partial"/)
     assert.match(content, /id="stage-editor"/)
     const strings = content.match(/id="session-strings">([\s\S]*?)<\/script>/)
     assert.ok(strings)
     const messages = JSON.parse(strings[1])
     assert.ok(messages.videoLoaded)
+    assert.match(messages.steps.transcribingBlock, /\{current\}.*\{total\}/)
     translations.add(messages.videoLoaded)
 
     const posters = [...html.matchAll(/<img [^>]*srcset="([^"]+)"[^>]*>/g)]
@@ -41,6 +44,14 @@ test("the landing pages defer localized controls and serve responsive posters", 
     }
   }
   assert.equal(translations.size, 2)
+})
+
+test("documents and dedicated workers can use threaded WASM", { skip }, () => {
+  const headers = readFileSync(new URL("_headers", assets), "utf8")
+  const common = headers.split(/\n\s*\n/)[0]
+  assert.match(common, /^\/\*\s/)
+  assert.match(common, /Cross-Origin-Opener-Policy: same-origin/)
+  assert.match(common, /Cross-Origin-Embedder-Policy: require-corp/)
 })
 
 

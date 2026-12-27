@@ -1,3 +1,5 @@
+import { translateInContext } from "./translationCues.ts"
+import type { SubtitleSegment } from "@/scripts/subtitles.ts"
 import type { Downloads } from "@/scripts/downloads.ts"
 import {
   builtInBackendLabel,
@@ -32,7 +34,7 @@ const BRACKETED_SOUND_TRANSLATIONS: Record<string, Record<string, string>> = {
   },
 }
 
-const BRACKETED_CUE_PATTERN = /\[([^\[\]]{1,80})\]/g
+const BRACKETED_CUE_PATTERN = /\[([^[\]]{1,80})\]/g
 const MARIAN_BATCH_SIZE = 1
 const NLLB_BATCH_SIZE = 32
 const NOISY_PUNCTUATION_RUN = /(?:[.!?…]\s*){4,}/gu
@@ -160,10 +162,15 @@ function generationOptions(texts: string[]) {
   }
 }
 
-function rawTranslationText(value: any, fallback = "") {
+function rawTranslationText(value: unknown, fallback = "") {
   if (value == null) return fallback
   if (typeof value === "string") return value
-  return value.translation_text || value.generated_text || JSON.stringify(value)
+  if (typeof value !== "object") return fallback
+  if ("translation_text" in value && typeof value.translation_text === "string")
+    return value.translation_text
+  if ("generated_text" in value && typeof value.generated_text === "string")
+    return value.generated_text
+  return fallback
 }
 
 function logLocalTranslationBatch({
@@ -183,7 +190,7 @@ function logLocalTranslationBatch({
   batchNumber?: number
   totalBatches?: number
   input: string[]
-  raw: any
+  raw: unknown
   output: string[]
   generation?: Record<string, unknown>
 }) {
@@ -325,7 +332,7 @@ export function createTranslationService(options: TranslationServiceOptions) {
     return "nllb"
   }
 
-  function normalizeNllbTranslations(translated: any, fallbackTexts: string[]) {
+  function normalizeNllbTranslations(translated: unknown, fallbackTexts: string[]) {
     const normalized = Array.isArray(translated) ? translated : [translated]
     return fallbackTexts.map((text, i) =>
       cleanTranslationArtifacts(rawTranslationText(normalized[i], text), text),
@@ -339,10 +346,10 @@ export function createTranslationService(options: TranslationServiceOptions) {
     batchNumber?: number,
     totalBatches?: number,
   ) {
-    const translated: any = await options.transformersClient.call("translate", {
+    const translated = await options.transformersClient.call("translate", {
       texts,
-      src: (LANGS as any)[sourceLang].nllb,
-      tgt: (LANGS as any)[targetLang].nllb,
+      src: LANGS[sourceLang].nllb,
+      tgt: LANGS[targetLang].nllb,
       generation: generationOptions(texts),
     })
     const output = normalizeNllbTranslations(translated, texts)
@@ -367,7 +374,7 @@ export function createTranslationService(options: TranslationServiceOptions) {
     totalBatches?: number,
   ) {
     const generation = generationOptions(texts)
-    const translated: any = await options.transformersClient.call("translate", {
+    const translated = await options.transformersClient.call("translate", {
       backend: "marian",
       generation,
       texts,
@@ -446,8 +453,7 @@ export function createTranslationService(options: TranslationServiceOptions) {
     if (!(await ensureMarianTranslator(sourceLang, targetLang))) {
       throw new Error("MarianMT is unavailable for this language pair")
     }
-    // Marian translates one cue at a time with deterministic decoding.
-    // Keep contextual prompts and NLLB's batch-dependent token limits intact.
+    // Marian uses deterministic decoding. Reuse repeated sentences.
     const unique = [...new Set(texts)]
     const translated = await translateWithBatches(
       unique, targetLang, MARIAN_BATCH_SIZE,
@@ -463,11 +469,13 @@ export function createTranslationService(options: TranslationServiceOptions) {
     texts: string[],
     sourceLang: string,
     targetLang: string,
-    preferMarian = true,
+    cues: SubtitleSegment[],
   ) {
-    if (preferMarian && marianModelForPair(sourceLang, targetLang)) {
+    if (marianModelForPair(sourceLang, targetLang)) {
       try {
-        return await translateWithMarian(texts, sourceLang, targetLang)
+        return await translateInContext(texts, cues, (batch) =>
+          translateWithMarian(batch, sourceLang, targetLang),
+        )
       } catch (err) {
         console.warn("[translate] MarianMT failed, falling back to NLLB", err)
       }
@@ -480,13 +488,13 @@ export function createTranslationService(options: TranslationServiceOptions) {
   }
 
   async function translateSegments(
-    segments: any[],
+    segments: SubtitleSegment[],
     sourceLang: string,
     targetLang: string,
   ) {
     if (!segments.length || sourceLang === targetLang)
       return segments.map((s) => ({ ...s }))
-    if (!(LANGS as any)[sourceLang] || !(LANGS as any)[targetLang])
+    if (!LANGS[sourceLang] || !LANGS[targetLang])
       return segments.map((s) => ({ ...s }))
 
     options.setStatus(
@@ -511,6 +519,7 @@ export function createTranslationService(options: TranslationServiceOptions) {
         preparedTexts,
         sourceLang,
         targetLang,
+        segments,
       )
     } else {
       const cues = segments.map((s, i) => ({
@@ -541,8 +550,8 @@ export function createTranslationService(options: TranslationServiceOptions) {
               "busy",
             )
           },
-          sourceLabel: (LANGS as any)[sourceLang].label,
-          targetLabel: (LANGS as any)[targetLang].label,
+          sourceLabel: LANGS[sourceLang].label,
+          targetLabel: LANGS[targetLang].label,
         })
         markTranslationBuiltIn()
       } catch (err) {
@@ -552,6 +561,7 @@ export function createTranslationService(options: TranslationServiceOptions) {
           preparedTexts,
           sourceLang,
           targetLang,
+          segments,
         )
       }
     }

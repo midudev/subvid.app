@@ -344,6 +344,8 @@ export function createAppSession(messages: Record<string, unknown>) {
 
     ui.outputLang.value = "same";
     ui.inputLang.value = "";
+    ui.vocabulary.value = "";
+    ui.vocabulary.closest("details")?.removeAttribute("open");
     ui.wordAnimation.checked = true;
 
     const metaText = `${file.name} · ${prettifyBytes(file.size)}`;

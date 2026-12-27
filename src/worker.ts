@@ -67,6 +67,8 @@ function localeRedirect(request: Request) {
       "X-Content-Type-Options": "nosniff",
       "Referrer-Policy": "strict-origin-when-cross-origin",
       "X-Frame-Options": "DENY",
+      "Cross-Origin-Opener-Policy": "same-origin",
+      "Cross-Origin-Embedder-Policy": "require-corp",
       "Permissions-Policy":
         "camera=(), microphone=(), geolocation=(), payment=()",
     },

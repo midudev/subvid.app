@@ -1,12 +1,13 @@
 import {
   CAPTION_STACK_GAP,
+  type CaptionStyle,
   captionStackGroups,
   captionStackLayout,
   captionStyleForTrack,
   FONT_STACKS,
   hexToRgba,
 } from "@/scripts/subtitleStyle.ts"
-import { estimatedWordsForSegment, findSegmentIndexAt } from "@/scripts/subtitles.ts"
+import { estimatedWordsForSegment, findSegmentIndexAt, type SubtitleSegment } from "@/scripts/subtitles.ts"
 
 const CAPTION_MAX_WIDTH_RATIO = 0.8
 
@@ -40,10 +41,7 @@ export function wrapText(ctx: CanvasRenderingContext2D, text: string, maxWidth: 
     for (const word of words) {
       const fragments = splitTextToFit(ctx, word, maxWidth)
       if (fragments.length > 1) {
-        if (line) {
-          lines.push(line)
-          line = ""
-        }
+        if (line) lines.push(line)
         lines.push(...fragments.slice(0, -1))
         line = fragments.at(-1) || ""
         continue
@@ -106,12 +104,16 @@ function wrapWords(
   return { lines, spaceWidth }
 }
 
-function renderTracks(segments: any[]) {
-  if (!Array.isArray(segments[0])) {
-    if (segments[0]?.segments) return segments
-    return [{ role: "default", segments }]
-  }
-  return segments.map((track) => ({ role: "default", segments: track }))
+type RenderTrack = { lang?: string; role?: string; segments: SubtitleSegment[] }
+type RenderInput = RenderTrack[] | SubtitleSegment[] | SubtitleSegment[][]
+
+function renderTracks(segments: RenderInput): RenderTrack[] {
+  const first = segments[0]
+  if (!first) return []
+  if (Array.isArray(first))
+    return (segments as SubtitleSegment[][]).map((track) => ({ segments: track }))
+  if ("segments" in first) return segments as RenderTrack[]
+  return [{ segments: segments as SubtitleSegment[] }]
 }
 
 function drawSubtitleBackground(
@@ -143,7 +145,7 @@ type SubtitleBoxLayout = NonNullable<ReturnType<typeof layoutSubtitleBox>>
 
 function layoutSubtitleBox(
   ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
-  seg: any,
+  seg: SubtitleSegment,
   role: string,
   lang: string,
   w: number,
@@ -327,7 +329,7 @@ function drawHighlightedWords(
   padX: number,
   y: number,
   time: number,
-  c: any,
+  c: CaptionStyle,
   fontSize: number,
 ) {
   if (!line?.words.length) return
@@ -370,7 +372,7 @@ function drawHighlightedWords(
 
 // An export has a fixed style and canvas. Keep just the current layout per
 // track. Word highlights still use each frame's timestamp, including seeks.
-export function createSubtitleRenderer(segments: any[]) {
+export function createSubtitleRenderer(segments: RenderInput) {
   const tracks = renderTracks(segments).map((track) => ({
     track,
     index: -1,

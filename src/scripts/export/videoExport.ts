@@ -3,12 +3,20 @@ import {
   createCutTimeline,
   type TimeRange,
 } from "@/scripts/cuts.ts"
+import { canEncodeNativeAac } from "@/scripts/media/aac.ts"
 import { createSubtitleRenderer } from "@/scripts/export/subtitleRenderer.ts"
 
+import type { AudioSample, VideoCodec } from "mediabunny"
+import type { VisibleTrack } from "@/scripts/editor.ts"
+import type { AppUi } from "@/scripts/ui.ts"
+import type { createExportModal } from "./exportModal.ts"
+
+type Mediabunny = typeof import("@/scripts/media/mediabunny.ts")
+
 type VideoExportOptions = {
-  ui: any
+  ui: AppUi
   tt: (path: string, vars?: Record<string, unknown>) => string
-  currentSegments: () => any[]
+  currentSegments: () => VisibleTrack[]
   /** Parts of the source removed in the transcript editor. */
   cutRanges: () => TimeRange[]
   selectedVideoFile: () => File | null
@@ -18,7 +26,7 @@ type VideoExportOptions = {
   setExporting: (value: boolean) => void
   enableExports: (on: boolean) => void
   setStatus: (message: string, kind?: string) => void
-  modal: any
+  modal: ReturnType<typeof createExportModal>
   remuxAudioToAacLc?: (file: File) => Promise<Blob>
 }
 
@@ -33,12 +41,6 @@ type ExportSettings = {
   quality: ExportQuality
 }
 
-const EXPORT_FORMATS = new Set<ExportFormat>(["mp4", "webm"])
-const EXPORT_QUALITIES = new Set<ExportQuality>([
-  "optimized",
-  "high",
-  "lossless",
-])
 const RECORDER_MIME_TYPES: Record<ExportFormat, string[]> = {
   mp4: [
     "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
@@ -125,8 +127,8 @@ export function createVideoExporter(options: VideoExportOptions) {
     const rawFormat = ui.exportFormat?.value
     const rawQuality = ui.exportQuality?.value
     return {
-      format: EXPORT_FORMATS.has(rawFormat) ? rawFormat : "mp4",
-      quality: EXPORT_QUALITIES.has(rawQuality) ? rawQuality : "optimized",
+      format: rawFormat === "webm" ? "webm" : "mp4",
+      quality: rawQuality === "high" || rawQuality === "lossless" ? rawQuality : "optimized",
     }
   }
 
@@ -177,11 +179,11 @@ export function createVideoExporter(options: VideoExportOptions) {
   }
 
   async function webCodecsVideoCodec(
-    mediabunny: any,
+    mediabunny: Mediabunny,
     settings: ExportSettings,
     bitrate: number,
   ) {
-    const candidates = settings.format === "mp4" ? ["avc"] : ["vp9", "vp8"]
+    const candidates: VideoCodec[] = settings.format === "mp4" ? ["avc"] : ["vp9", "vp8"]
     for (const codec of candidates) {
       try {
         const supported = await mediabunny.canEncodeVideo?.(codec, {
@@ -190,7 +192,9 @@ export function createVideoExporter(options: VideoExportOptions) {
           bitrate,
         })
         if (supported) return codec
-      } catch {}
+      } catch {
+        // A codec probe can fail on this platform. Try the next candidate.
+      }
     }
     return candidates[0]
   }
@@ -237,10 +241,10 @@ export function createVideoExporter(options: VideoExportOptions) {
   }
 
   async function exportWithWebCodecs(
-    segments: any[],
+    segments: VisibleTrack[],
     settings: ExportSettings,
   ): Promise<WebCodecsExportResult> {
-    let mediabunny: any
+    let mediabunny: Mediabunny
     try {
       mediabunny = await import("@/scripts/media/mediabunny.ts")
     } catch (e) {
@@ -258,7 +262,7 @@ export function createVideoExporter(options: VideoExportOptions) {
       Output,
       Conversion,
       BlobSource,
-      ALL_FORMATS,
+      VIDEO_FORMATS,
       Mp4OutputFormat,
       WebMOutputFormat,
       BufferTarget,
@@ -283,7 +287,7 @@ export function createVideoExporter(options: VideoExportOptions) {
 
     let input = new Input({
       source: new BlobSource(file),
-      formats: ALL_FORMATS,
+      formats: VIDEO_FORMATS,
     })
     const output = new Output({
       format:
@@ -303,35 +307,41 @@ export function createVideoExporter(options: VideoExportOptions) {
       videoBitrate,
     )
 
-    let canvas: any = null
-    let ctx: any = null
+    let ctx: OffscreenCanvasRenderingContext2D | null = null
 
-    // For MP4, probe the source audio codec. If it's not AAC-LC (mp4a.40.2),
-    // QuickTime will show an "incompatible content" warning (HE-AAC, Opus, etc.).
-    // When ffmpeg is available, use it to transcode the audio to AAC-LC before
-    // passing the file to mediabunny — ffmpeg handles HE-AAC/SBR correctly while
-    // WebCodecs decoders often don't, causing severe quality degradation.
-    if (settings.format === "mp4" && remuxAudioToAacLc) {
+    // Copy compatible AAC packets unchanged. For edits and other decodable
+    // formats, encode AAC-LC during the video pass, without remuxing the input.
+    if (settings.format === "mp4") {
       try {
-        const audioTracks = await input.getAudioTracks()
-        const firstTrack = audioTracks[0]
-        if (firstTrack) {
-          const codecStr = await firstTrack.getCodecParameterString()
-          if (codecStr !== "mp4a.40.2") {
-            modal.setExportStage(tt("exportStages.preparingEncoder"), "busy")
+        const track = await input.getPrimaryAudioTrack()
+        if (track) {
+          const isAac = (await track.getCodec()) === "aac"
+          const isLc = isAac && (await track.getCodecParameterString()) === "mp4a.40.2"
+          // HE-AAC/SBR is not decoded correctly by all WebCodecs implementations.
+          const needsRemux = !isLc && (isAac || !(await track.canDecode()))
+          if (needsRemux && remuxAudioToAacLc) {
             const remuxed = await remuxAudioToAacLc(file)
-            // Replace input with the remuxed version (AAC-LC audio, video unchanged)
-            const replacement = new Input({ source: new BlobSource(remuxed), formats: ALL_FORMATS })
+            const replacement = new Input({ source: new BlobSource(remuxed), formats: VIDEO_FORMATS })
             input.dispose()
             input = replacement
           }
+          if (cuts.length || (!isLc && !needsRemux)) {
+            const source = await input.getPrimaryAudioTrack()
+            if (source && !(await canEncodeNativeAac(
+              await source.getNumberOfChannels(),
+              await source.getSampleRate(),
+            ))) {
+              const { registerAacEncoder } = await import("@mediabunny/aac-encoder")
+              registerAacEncoder()
+            }
+          }
         }
-      } catch {
-        // If probing or remux fails, continue with original input
+      } catch (error) {
+        console.warn("[export] AAC preparation failed", error)
       }
     }
 
-    let conversion: any
+    let conversion: import("mediabunny").Conversion
     try {
       conversion = await Conversion.init({
         input,
@@ -339,17 +349,18 @@ export function createVideoExporter(options: VideoExportOptions) {
         video: {
           codec: videoCodec,
           bitrate: videoBitrate,
-          latencyMode: "quality",
           keyFrameInterval: settings.quality === "optimized" ? 4 : 2,
-          process: (sample: any) => {
+          process: (sample) => {
             if (cuts.length && cutAt(cuts, sample.timestamp)) return null
             if (!ctx) {
-              canvas = new OffscreenCanvas(
+              const canvas = new OffscreenCanvas(
                 sample.displayWidth,
                 sample.displayHeight,
               )
               ctx = canvas.getContext("2d")
+              if (!ctx) throw new Error("Cannot create a 2D context for export")
             }
+            const { canvas } = ctx
             sample.draw(ctx, 0, 0)
             drawSubtitlesAt(
               ctx,
@@ -365,9 +376,10 @@ export function createVideoExporter(options: VideoExportOptions) {
             })
           },
         },
-        audio: cuts.length
-          ? { process: (sample: any) => audioThroughCuts(sample, timeline) }
-          : undefined,
+        audio: {
+          codec: settings.format === "mp4" ? "aac" : "opus",
+          process: cuts.length ? (sample) => audioThroughCuts(sample, timeline) : undefined,
+        },
       })
     } catch (e) {
       input.dispose()
@@ -399,7 +411,7 @@ export function createVideoExporter(options: VideoExportOptions) {
     // so we have to catch this separately and fall back to the recorder which captures
     // audio directly from the video element.
     const droppedAudio = conversion.discardedTracks.some(
-      (t: any) => t.track?.type === "audio" && t.reason !== "discarded_by_user",
+      (t) => t.track?.type === "audio" && t.reason !== "discarded_by_user",
     )
     if (droppedAudio) {
       input.dispose()
@@ -425,7 +437,7 @@ export function createVideoExporter(options: VideoExportOptions) {
 
     try {
       await conversion.execute()
-    } catch (e: any) {
+    } catch (e) {
       console.error(e)
       return {
         handled: false,
@@ -442,6 +454,9 @@ export function createVideoExporter(options: VideoExportOptions) {
     modal.setExportStep("done", "active")
     modal.setExportStage(tt("exportStages.saving"), "busy")
 
+    if (!output.target.buffer?.byteLength) {
+      return { handled: false, reason: tt("exportErrors.webcodecsInvalid", { tracks: "video" }) }
+    }
     const blob = new Blob([output.target.buffer], {
       type: `video/${settings.format}`,
     })
@@ -457,7 +472,7 @@ export function createVideoExporter(options: VideoExportOptions) {
     return { handled: true }
   }
 
-  function audioThroughCuts(sample: any, timeline: ReturnType<typeof createCutTimeline>) {
+  function audioThroughCuts(sample: AudioSample, timeline: ReturnType<typeof createCutTimeline>) {
     const start = sample.timestamp
     const parts = timeline.keptParts(start, start + sample.duration)
     const kept = parts.flatMap((part) => {
@@ -476,7 +491,7 @@ export function createVideoExporter(options: VideoExportOptions) {
   }
 
   async function exportWithRecorder(
-    segments: any[],
+    segments: VisibleTrack[],
     settings: ExportSettings,
     fallbackReason = "",
   ) {
@@ -490,11 +505,10 @@ export function createVideoExporter(options: VideoExportOptions) {
       modal.setExportNotice(tt("exportStages.webcodecsFallbackNotice"))
     }
 
-    const capture = video.captureStream
-      ? video.captureStream.bind(video)
-      : video.mozCaptureStream
-        ? video.mozCaptureStream.bind(video)
-        : null
+    const { mozCaptureStream } = video as HTMLVideoElement & {
+      mozCaptureStream?: () => MediaStream
+    }
+    const capture = (video.captureStream || mozCaptureStream)?.bind(video)
     if (!capture || typeof MediaRecorder === "undefined") {
       modal.failExport(
         fallbackReason
@@ -511,18 +525,6 @@ export function createVideoExporter(options: VideoExportOptions) {
     canvas.height = h
     const ctx = canvas.getContext("2d")
 
-    const canvasStream = canvas.captureStream(30)
-    let hasAudio = false
-    try {
-      const elementStream = capture()
-      elementStream.getAudioTracks().forEach((track: MediaStreamTrack) => {
-        canvasStream.addTrack(track)
-        hasAudio = true
-      })
-    } catch (e) {
-      console.warn("No audio track for the export", e)
-    }
-
     const mimeType = recorderMimeType(settings.format)
     if (!mimeType) {
       modal.failExport(
@@ -532,14 +534,29 @@ export function createVideoExporter(options: VideoExportOptions) {
       )
       return
     }
+    const canvasStream = canvas.captureStream(30)
+    let elementStream: MediaStream | undefined
+    const releaseTracks = () => {
+      for (const track of canvasStream.getTracks()) track.stop()
+      for (const track of elementStream?.getVideoTracks() ?? []) track.stop()
+    }
     let recorder: MediaRecorder
     try {
+      elementStream = capture()
+      const audioTracks = elementStream.getAudioTracks()
+      if (!audioTracks.length) {
+        releaseTracks()
+        modal.failExport(tt("exportErrors.recordFailed"))
+        return
+      }
+      for (const track of audioTracks) canvasStream.addTrack(track)
       recorder = new MediaRecorder(canvasStream, {
         mimeType,
         videoBitsPerSecond: videoBitrateFor(settings.quality, w, h),
       })
     } catch (e) {
       console.error(e)
+      releaseTracks()
       modal.failExport(tt("exportErrors.recordStart"))
       return
     }
@@ -549,17 +566,15 @@ export function createVideoExporter(options: VideoExportOptions) {
       if (e.data.size) chunks.push(e.data)
     }
 
-    const finished = new Promise<void>((resolve) => {
-      recorder.onstop = () => {
-        modal.setExportStep("render", "done")
-        modal.setExportStep("encode", "active")
-        modal.setExportStage(tt("exportStages.generatingFile"), "busy")
-        const blob = new Blob(chunks, { type: mimeType })
-        downloadBlob(blob, settings)
-        resolve()
-      }
+    // MediaRecorder also emits "stop" after an encoder error, sometimes with
+    // just the first frame. Only save when we requested a normal stop.
+    let stopped = false
+    const finished = new Promise<boolean>((resolve) => {
+      recorder.onerror = () => resolve(false)
+      recorder.onstop = () => resolve(stopped && chunks.length > 0)
     })
 
+    const previousTime = video.currentTime
     const previousVolume = video.volume
     const wasMuted = video.muted
     // Compatibility mode records in real time: it must play at normal speed.
@@ -572,21 +587,17 @@ export function createVideoExporter(options: VideoExportOptions) {
     video.pause()
     try {
       video.currentTime = cutAt(cuts, 0)?.end ?? 0
-    } catch {}
+    } catch {
+      // Some media elements reject a seek before metadata is ready.
+    }
     await new Promise((r) => setTimeout(r, 150))
 
     modal.setExportStep("prepare", "done")
     modal.setExportStep("render", "active")
-    modal.setExportStage(
-      hasAudio
-        ? tt("exportStages.recordingAudio")
-        : tt("exportStages.recordingNoAudio"),
-      "busy",
-    )
+    modal.setExportStage(tt("exportStages.recordingAudio"), "busy")
     ui.exportHint.textContent = tt("exportStages.keepTabActive")
 
     let raf = 0
-    let stopped = false
     const stopRecording = () => {
       if (stopped) return
       stopped = true
@@ -624,28 +635,31 @@ export function createVideoExporter(options: VideoExportOptions) {
     }
 
     video.addEventListener("ended", onEnded)
-    recorder.start(100)
-    tick()
-
     try {
+      recorder.start(100)
+      tick()
       await video.play()
-    } catch (e) {
-      console.error(e)
+      if (!(await finished)) {
+        modal.failExport(tt("exportErrors.recordFailed"))
+        return
+      }
+      modal.setExportStep("render", "done")
+      modal.setExportStep("encode", "active")
+      modal.setExportStage(tt("exportStages.generatingFile"), "busy")
+      downloadBlob(new Blob(chunks, { type: mimeType }), settings)
+    } catch (error) {
+      console.error(error)
+      modal.failExport(tt("exportErrors.playbackBlocked"))
+      return
+    } finally {
       stopRecording()
-      recorder.onstop = null
-      if (recorder.state !== "inactive") recorder.stop()
+      releaseTracks()
+      video.pause()
       video.muted = wasMuted
       video.volume = previousVolume
       video.playbackRate = previousRate
-      modal.failExport(tt("exportErrors.playbackBlocked"))
-      return
+      video.currentTime = previousTime
     }
-
-    await finished
-
-    video.muted = wasMuted
-    video.volume = previousVolume
-    video.playbackRate = previousRate
 
     modal.setExportStep("encode", "done")
     modal.setExportStep("done", "done")

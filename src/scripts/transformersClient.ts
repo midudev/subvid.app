@@ -1,4 +1,11 @@
+import type { TranscriptionProgress } from "./asr/whisper.ts"
+
 type WorkerTarget = "asr" | "translation"
+
+type TranscriptionOptions = {
+  onProgress?: (progress: TranscriptionProgress) => void
+  signal?: AbortSignal
+}
 
 type PendingRequest = {
   resolve: (value: unknown) => void
@@ -8,6 +15,7 @@ type PendingRequest = {
   // Kept only when nothing was transferred, so the request can be re-sent.
   payload?: unknown
   resendable: boolean
+  onProgress?: TranscriptionOptions["onProgress"]
 }
 
 type TransformersClientOptions = {
@@ -19,6 +27,7 @@ type TransformersClientOptions = {
 // so callers just need to send the request again.
 export class RetryOnCpuError extends Error {
   readonly retryOnCpu = true
+  audio?: Float32Array
 }
 
 // A WebGPU job that stops reporting progress for this long is treated as a
@@ -55,12 +64,10 @@ export function createTransformersClient(options: TransformersClientOptions = {}
   const stallTimers: Partial<Record<WorkerTarget, ReturnType<typeof setTimeout>>> = {}
   const pending = new Map<number, PendingRequest>()
   let reqId = 0
-  let onChunk: (() => void) | null = null
 
   function targetFor(type: string): WorkerTarget {
     if (type === "ensure-asr" || type === "transcribe") return "asr"
-    if (type === "ensure-translation" || type === "translate")
-      return "translation"
+    if (type === "ensure-translation" || type === "translate") return "translation"
     throw new Error(`Unknown transformers call type: ${type}`)
   }
 
@@ -79,8 +86,7 @@ export function createTransformersClient(options: TransformersClientOptions = {}
 
   function hasPendingJob(target: WorkerTarget) {
     for (const request of pending.values())
-      if (request.target === target && request.type !== ENSURE_TYPES[target])
-        return true
+      if (request.target === target && request.type !== ENSURE_TYPES[target]) return true
     return false
   }
 
@@ -95,7 +101,7 @@ export function createTransformersClient(options: TransformersClientOptions = {}
     }, GPU_STALL_MS)
   }
 
-  function restartOnCpu(target: WorkerTarget) {
+  function restartOnCpu(target: WorkerTarget, failedId?: number, audio?: Float32Array) {
     clearTimeout(stallTimers[target])
     delete devices[target]
     workers[target]?.terminate()
@@ -107,7 +113,9 @@ export function createTransformersClient(options: TransformersClientOptions = {}
       if (request.resendable) {
         send(request.type, request.payload).then(request.resolve, request.reject)
       } else {
-        request.reject(new RetryOnCpuError("WebGPU failed, retry on CPU"))
+        const error = new RetryOnCpuError("WebGPU failed, retry on CPU")
+        if (id === failedId) error.audio = audio
+        request.reject(error)
       }
     }
   }
@@ -121,21 +129,26 @@ export function createTransformersClient(options: TransformersClientOptions = {}
         options.onProgress?.(event.data.key, event.data.payload)
         return
       }
+      const request = pending.get(id)
+      if (!request || request.target !== target) return
       if (type === "chunk") {
-        onChunk?.()
+        request.onProgress?.(event.data.progress)
         return
       }
-      const request = pending.get(id)
-      if (!request) return
       if (type === "error" && event.data.gpuFailed && !forceWasm[target]) {
         console.warn(`[transformers] ${target}: WebGPU failed, using WASM`, event.data.error)
-        restartOnCpu(target)
+        restartOnCpu(target, id, event.data.audio)
         return
       }
       pending.delete(id)
       if (request.type === ENSURE_TYPES[target] && event.data.result?.device)
         devices[target] = event.data.result.device
-      if (type === "error") request.reject(new Error(event.data.error))
+      if (type === "error")
+        request.reject(
+          Object.assign(new Error(event.data.error), {
+            audio: event.data.audio,
+          }),
+        )
       else request.resolve(event.data.result)
       watchForStall(target)
     }
@@ -153,15 +166,25 @@ export function createTransformersClient(options: TransformersClientOptions = {}
     }
   }
 
-  function send(type: string, payload?: unknown, transfer: Transferable[] = []) {
+  function send(
+    type: string,
+    payload?: unknown,
+    transfer: Transferable[] = [],
+    { onProgress, signal }: TranscriptionOptions = {},
+  ) {
+    if (signal?.aborted) return Promise.reject(signal.reason)
     const target = targetFor(type)
     if (type === ENSURE_TYPES[target]) lastEnsure[target] = payload
-    const message = forceWasm[target]
-      ? { ...(payload as object), forceWasm: true }
-      : payload
+    const message = forceWasm[target] ? { ...(payload as object), forceWasm: true } : payload
     const worker = getWorker(target, type)
     const id = ++reqId
     const resendable = transfer.length === 0
+    const cancel = () => {
+      const request = pending.get(id)
+      if (!request) return
+      request.onProgress = undefined
+      worker.postMessage({ id, type: "cancel" })
+    }
     return new Promise((resolve, reject) => {
       pending.set(id, {
         resolve,
@@ -170,21 +193,18 @@ export function createTransformersClient(options: TransformersClientOptions = {}
         type,
         payload: resendable ? payload : undefined,
         resendable,
+        onProgress,
       })
       try {
         worker.postMessage({ id, type, payload: message }, transfer)
+        signal?.addEventListener("abort", cancel, { once: true })
         watchForStall(target)
       } catch (error) {
         pending.delete(id)
         reject(error)
       }
-    })
+    }).finally(() => signal?.removeEventListener("abort", cancel))
   }
 
-  return {
-    call: send,
-    setChunkHandler(handler: (() => void) | null) {
-      onChunk = handler
-    },
-  }
+  return { call: send }
 }

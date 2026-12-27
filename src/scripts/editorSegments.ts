@@ -1,35 +1,26 @@
 import { cutDuration, type TimeRange } from "@/scripts/cuts.ts"
 import { LANGS } from "@/scripts/languages.ts"
+import type { AppState, Segment } from "@/scripts/editor.ts"
+import type { AppUi } from "@/scripts/ui.ts"
 import type { TranscriptEditor } from "@/scripts/transcriptEditor.ts"
 
 // The transcription plus one translation, shown together on the video.
 const MAX_LANGS = 2
 
-type EditorState = {
-  detectedLang: string
-  baseSegments: any[]
-  segmentsByLang: Record<string, any[]>
-  orderedLangs: string[]
-  activeLang: string
-  dualTrackMode: boolean
-  dualTrackLangs: string[]
-  trackStates?: Record<string, { hidden?: boolean; locked?: boolean }>
-}
-
 type EditorSegmentsOptions = {
-  ui: any
+  ui: AppUi
   tt: (path: string, vars?: Record<string, unknown>) => string
   langName: (code: string) => string
-  getState: () => EditorState
+  getState: () => AppState
   setActiveLang: (lang: string) => void
   setOrderedLangs: (langs: string[]) => void
-  setSegmentsForLang: (lang: string, segments: any[]) => void
+  setSegmentsForLang: (lang: string, segments: Segment[]) => void
   removeSegmentsForLang: (lang: string) => void
   /** Shows both languages on the video, each one with its own style. */
   showDualTrack: (existing: string, added: string) => void
   /** Back to a single subtitle once the other language is removed. */
   hideDualTrack: (remaining: string) => void
-  translateSegments: (segments: any[], source: string, target: string) => Promise<any[]>
+  translateSegments: (segments: Segment[], source: string, target: string) => Promise<Segment[]>
   /** Whether a translation model is already loaded (false ⇒ a download is pending). */
   isTranslationReady: () => boolean
   snapshotSegments: () => string
@@ -146,7 +137,7 @@ export function createEditorSegmentsController(options: EditorSegmentsOptions) {
     const state = getState()
     if (
       translatingLang ||
-      !(LANGS as any)[target] ||
+      !LANGS[target] ||
       state.orderedLangs.includes(target) ||
       state.orderedLangs.length >= MAX_LANGS
     )
@@ -158,7 +149,7 @@ export function createEditorSegmentsController(options: EditorSegmentsOptions) {
       return
     }
     const source =
-      state.detectedLang && (LANGS as any)[state.detectedLang]
+      state.detectedLang && LANGS[state.detectedLang]
         ? state.detectedLang
         : existing
     // Lines whose words were all cut have nothing left to translate.
@@ -189,7 +180,7 @@ export function createEditorSegmentsController(options: EditorSegmentsOptions) {
       }, 200)
     }
 
-    let translated: any[]
+    let translated: Segment[]
     try {
       translated = await translateSegments(sourceSegs, source, target)
     } catch (error) {

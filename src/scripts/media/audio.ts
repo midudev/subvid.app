@@ -3,6 +3,11 @@
 // worker — resolving its relative imports — and serve it same-origin.
 import ffmpegWorkerURL from "@ffmpeg/ffmpeg/worker?worker&url"
 
+import { SAMPLE_RATE } from "../asr/windows.ts"
+import type { AudioMessage, AudioResult } from "./audio.worker.ts"
+
+export class AudioInputError extends Error {}
+
 type AudioServiceOptions = {
   tt: (path: string, vars?: Record<string, unknown>) => string
   fetchWithProgress: (
@@ -16,13 +21,11 @@ type AudioServiceOptions = {
   setProgress: (percent: number) => void
   applyProgress: (percent: number) => void
   setIndeterminate: (on: boolean) => void
-  startProgressCreep: (from: number, ceiling: number, expected: number) => void
-  stopProgressCreep: () => void
 }
 
 export function createAudioService(options: AudioServiceOptions) {
-  let ffmpeg: any = null
-  let ffmpegLoading: Promise<any> | null = null
+  let ffmpeg: Awaited<ReturnType<typeof loadFfmpeg>> | null = null
+  let ffmpegLoading: ReturnType<typeof loadFfmpeg> | null = null
 
   async function ensureFfmpeg() {
     if (ffmpeg) return ffmpeg
@@ -33,7 +36,7 @@ export function createAudioService(options: AudioServiceOptions) {
       return ffmpeg
     } catch (error) {
       options.updateDownloadStatus("ffmpeg", "error")
-      throw error
+      throw new AudioInputError(options.tt("audioDecodeError"), { cause: error })
     } finally {
       ffmpegLoading = null
     }
@@ -41,280 +44,217 @@ export function createAudioService(options: AudioServiceOptions) {
 
   async function loadFfmpeg() {
     options.updateDownloadStatus("ffmpeg", "downloading")
-    const coreBase = "https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm"
-    const coreURL = `${coreBase}/ffmpeg-core.js`
-    console.info("[ffmpeg] fetching core WASM…")
+    const { FFmpeg, FFFSType } = await import("@ffmpeg/ffmpeg")
+    const base = "https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm"
+    const worker = new FFmpeg()
     const wasmURL = await options.fetchWithProgress(
-      `${coreBase}/ffmpeg-core.wasm`,
+      base + "/ffmpeg-core.wasm",
       "ffmpeg",
       "application/wasm",
       32232419,
     )
-    console.info("[ffmpeg] core WASM ready:", wasmURL)
-
-    const classWorkerURL = ffmpegWorkerURL
-    console.info("[ffmpeg] class worker url:", classWorkerURL)
-
-    // FFmpeg is a fallback now, so its wrapper isn't part of the main bundle.
-    const { FFmpeg } = await import("@ffmpeg/ffmpeg")
-    const instance = new FFmpeg()
-    instance.on("log", ({ type, message }: any) => {
-      console.info(`[ffmpeg:${type}] ${message}`)
-    })
-
-    console.info("[ffmpeg] calling load()…")
-    const t0 = performance.now()
-    const watchdog = setInterval(() => {
-      console.warn(
-        `[ffmpeg] load() still pending after ${Math.round(
-          (performance.now() - t0) / 1000,
-        )}s`,
-      )
-    }, 3000)
     try {
-      await instance.load({ classWorkerURL, coreURL, wasmURL })
-      console.info(
-        `[ffmpeg] load() resolved in ${Math.round(performance.now() - t0)}ms`,
-      )
-    } catch (err) {
-      instance.terminate()
-      console.error("[ffmpeg] load() failed:", err)
-      throw err
+      await worker.load({
+        classWorkerURL: ffmpegWorkerURL,
+        coreURL: base + "/ffmpeg-core.js",
+        wasmURL,
+      })
+    } catch (error) {
+      worker.terminate()
+      throw error
     } finally {
-      clearInterval(watchdog)
       URL.revokeObjectURL(wasmURL)
     }
     options.updateDownloadStatus("ffmpeg", "ready")
-    return instance
+    return { worker, fsType: FFFSType.WORKERFS }
   }
 
-  async function decodeWavPcm16(
-    bytes: Uint8Array,
-    onProgress?: (ratio: number) => void,
-  ) {
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-    if (view.byteLength < 44) return null
-    if (view.getUint32(0, false) !== 0x52494646) return null
-    if (view.getUint32(8, false) !== 0x57415645) return null
-
-    let offset = 12
-    let channels = 0
-    let audioFormat = 0
-    let bitsPerSample = 0
-    let dataOffset = -1
-    let dataLength = 0
-    while (offset + 8 <= view.byteLength) {
-      const id = view.getUint32(offset, false)
-      const size = view.getUint32(offset + 4, true)
-      const body = offset + 8
-      if (id === 0x666d7420 /* 'fmt ' */) {
-        audioFormat = view.getUint16(body, true)
-        channels = view.getUint16(body + 2, true)
-        bitsPerSample = view.getUint16(body + 14, true)
-      } else if (id === 0x64617461 /* 'data' */) {
-        dataOffset = body
-        dataLength = Math.min(size, view.byteLength - body)
-      }
-      offset = body + size + (size & 1)
-    }
-    if (audioFormat !== 1 || bitsPerSample !== 16 || dataOffset < 0) return null
-
-    const ch = Math.max(1, channels)
-    const stride = 2 * ch
-    const frames = Math.floor(dataLength / stride)
-    const out = new Float32Array(frames)
-    // Bound main-thread work by elapsed time. Yielding every six seconds
-    // of audio incurred hundreds of clamped timers on a long recording.
-    const BLOCK = 96_000
-    let deadline = performance.now() + 8
-    for (let i = 0; i < frames; i += BLOCK) {
-      const end = Math.min(frames, i + BLOCK)
-      for (let f = i; f < end; f++) {
-        out[f] = view.getInt16(dataOffset + f * stride, true) / 32768
-      }
-      if (end < frames && performance.now() >= deadline) {
-        onProgress?.(end / frames)
-        await new Promise((resolve) => setTimeout(resolve, 0))
-        deadline = performance.now() + 8
-      }
-    }
-    onProgress?.(1)
-    return out
-  }
-
-  async function extractAudioBuffer(file: File) {
+  async function extractNatively(
+    file: File,
+    signal: AbortSignal,
+    onSignal?: () => void,
+  ): Promise<AudioResult> {
+    signal.throwIfAborted()
+    let worker: Worker | undefined
+    let cancel: (() => void) | undefined
     try {
-      const audio = await extractWithWebCodecs(file)
-      if (audio) return audio
+      worker = new Worker(new URL("./audio.worker.ts", import.meta.url), { type: "module" })
+      const decoder = worker
+      return await new Promise<AudioResult>((resolve, reject) => {
+        cancel = () => reject(signal.reason)
+        signal.addEventListener("abort", cancel, { once: true })
+        decoder.onmessage = ({ data }: MessageEvent<AudioMessage>) => {
+          if (data.type === "signal") onSignal?.()
+          else if (data.type === "progress") options.applyProgress(4 + 34 * data.ratio)
+          else resolve(data)
+        }
+        decoder.onerror = (error) => reject(new Error(error.message))
+        decoder.onmessageerror = () => reject(new Error("Cannot read decoded audio"))
+        decoder.postMessage(file)
+      })
     } catch (error) {
-      console.warn("[audio] WebCodecs extraction failed, using FFmpeg", error)
+      signal.throwIfAborted()
+      return { type: "fallback", reason: String(error) }
+    } finally {
+      if (cancel) signal.removeEventListener("abort", cancel)
+      worker?.terminate()
     }
-    return extractWithFfmpeg(file)
   }
 
-  // Native WebCodecs decoding through mediabunny: it reads the file in chunks,
-  // so there's no 32 MB FFmpeg download and no full copy of the video in WASM
-  // memory. Returns null whenever FFmpeg should handle the file instead.
-  async function extractWithWebCodecs(file: File) {
-    if (typeof AudioDecoder === "undefined") return null
+  // Some browsers support more formats in Web Audio than in WebCodecs.
+  // decodeAudioData needs the entire input, so use it only for short files.
+  async function tryWebAudio(file: File, signal: AbortSignal, offset = 0, duration = 0) {
+    // Web Audio loses the initial silence of videos whose audio starts late.
+    // Only use it when the track's position is known or the input is audio-only.
+    if (!duration && !file.type.startsWith("audio/")) return null
+    if (
+      typeof OfflineAudioContext === "undefined" ||
+      file.size > 32 * 1024 * 1024 ||
+      duration > 600
+    )
+      return null
+    try {
+      options.setStatus(options.tt("steps.decodingAudio"), "busy")
+      const context = new OfflineAudioContext(1, 1, SAMPLE_RATE)
+      const bytes = await file.arrayBuffer()
+      signal.throwIfAborted()
+      const decoded = await context.decodeAudioData(bytes)
+      signal.throwIfAborted()
+      if (!decoded.length || decoded.sampleRate !== SAMPLE_RATE) return null
+      // Container decoders differ in whether they include the track offset.
+      const delay =
+        duration &&
+        Math.abs(decoded.duration - duration) < Math.abs(decoded.duration + offset - duration)
+          ? 0
+          : offset
+      if (
+        duration &&
+        Math.abs(decoded.duration + delay - duration) > Math.max(0.5, duration * 0.02)
+      )
+        return null
+      const start = Math.round(delay * SAMPLE_RATE)
+      const channels = decoded.numberOfChannels
+      const mono = new Float32Array(start + decoded.length)
+      for (let c = 0; c < channels; c++) {
+        const samples = decoded.getChannelData(c)
+        for (let i = 0; i < samples.length; i++) mono[start + i] += samples[i] / channels
+      }
+      return mono
+    } catch {
+      signal.throwIfAborted()
+      return null
+    }
+  }
+
+  async function extractAudioBuffer(file: File, signal: AbortSignal, onSignal?: () => void) {
     options.setStatus(options.tt("steps.extractingAudio"), "busy")
     options.setProgress(4)
-    const {
-      ALL_FORMATS,
-      BlobSource,
-      BufferTarget,
-      Conversion,
-      Input,
-      Output,
-      WavOutputFormat,
-    } = await import("@/scripts/media/mediabunny.ts")
-    const input = new Input({
-      source: new BlobSource(file),
-      formats: ALL_FORMATS,
-    })
-    try {
-      const track = await input.getPrimaryAudioTrack()
-      if (!track || !(await track.canDecode())) return null
-      // WebCodecs decodes HE-AAC (SBR/PS) inconsistently across browsers.
-      if (
-        (await track.getCodec()) === "aac" &&
-        (await track.getCodecParameterString()) !== "mp4a.40.2"
-      )
-        return null
-
-      const target = new BufferTarget()
-      const conversion = await Conversion.init({
-        input,
-        output: new Output({ format: new WavOutputFormat(), target }),
-        video: { discard: true },
-        audio: { numberOfChannels: 1, sampleRate: 16000, codec: "pcm-s16" },
-        showWarnings: false,
-      })
-      if (!conversion.isValid) return null
-      conversion.onProgress = (progress) =>
-        options.applyProgress(4 + progress * 28)
-      await conversion.execute()
-      if (!target.buffer) return null
-
-      options.setStatus(options.tt("steps.decodingAudio"), "busy")
-      const bytes = new Uint8Array(target.buffer)
-      const audio = await decodeWavPcm16(bytes, (ratio) =>
-        options.applyProgress(34 + ratio * 4),
-      )
-      if (!audio) return null
-
-      // A decoder reporting the wrong sample rate would skew every subtitle
-      // timing, so the result must match the track's own duration.
-      const duration = await track.computeDuration()
-      const decodedSeconds = audio.length / 16000
-      if (
-        duration > 0 &&
-        Math.abs(decodedSeconds - duration) > Math.max(0.5, duration * 0.02)
-      ) {
-        console.warn("[audio] decoded duration mismatch", {
-          decodedSeconds,
-          duration,
-        })
-        return null
+    const result = await extractNatively(file, signal, onSignal)
+    signal.throwIfAborted()
+    if (result.type === "no-audio") throw new AudioInputError(options.tt("noAudio"))
+    if (result.type === "silence") throw new AudioInputError(options.tt("noSpeech"))
+    let audio
+    if (result.type === "done") {
+      audio = result.audio
+    } else {
+      console.info("[audio] Trying fallback decoder", result.reason)
+      audio = await tryWebAudio(file, signal, result.offset, result.duration)
+      signal.throwIfAborted()
+      audio ??= await extractWithFfmpeg(file, signal)
+      // Check the fallback output in bounded blocks so a long silent file
+      // does not block the UI or trigger the speech model download.
+      let first = 0
+      while (first < audio.length && !audio[first]) {
+        if (++first % 1_000_000 === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 0))
+          signal.throwIfAborted()
+        }
       }
+      if (first === audio.length) throw new AudioInputError(options.tt("noSpeech"))
+    }
+    options.setProgress(38)
+    return audio
+  }
 
-      options.setProgress(38)
-      return audio
+  // Mount the original File as a read-only input. WORKERFS reads on demand
+  // without duplicating a potentially multi-GB video in the WASM heap.
+  async function runFfmpeg(file: File, args: string[], output: string, signal?: AbortSignal) {
+    const { worker, fsType } = await ensureFfmpeg()
+    signal?.throwIfAborted()
+    const onProgress = ({ progress }: { progress: number }) => {
+      if (progress > 0 && progress <= 1) options.setProgress(4 + 33 * progress)
+    }
+    if (signal) {
+      options.setStatus(options.tt("steps.extractingAudio"), "busy")
+      worker.on("progress", onProgress)
+    }
+    const dir = "/source"
+    const path = dir + "/input"
+    let mounted = false
+    const cancel = () => {
+      worker.terminate()
+      ffmpeg = null
+    }
+    signal?.addEventListener("abort", cancel, { once: true })
+    try {
+      await worker.createDir(dir)
+      mounted = await worker
+        .mount(fsType, { blobs: [{ name: "input", data: file }] }, dir)
+        .catch(() => false)
+      signal?.throwIfAborted()
+      if (!mounted) {
+        const bytes = new Uint8Array(await file.arrayBuffer())
+        signal?.throwIfAborted()
+        await worker.writeFile(path, bytes)
+      }
+      const code = await worker.exec(["-i", path, ...args, output])
+      if (code !== 0) throw new AudioInputError(options.tt("audioDecodeError"))
+      const data = await worker.readFile(output)
+      if (!(data instanceof Uint8Array) || !data.byteLength)
+        throw new AudioInputError(options.tt("audioDecodeError"))
+      return data as Uint8Array<ArrayBuffer>
     } finally {
-      input.dispose()
+      signal?.removeEventListener("abort", cancel)
+      if (signal) worker.off("progress", onProgress)
+      if (worker.loaded) {
+        if (mounted) await worker.unmount(dir).catch(() => {})
+        else await worker.deleteFile(path).catch(() => {})
+        await worker.deleteDir(dir).catch(() => {})
+        await worker.deleteFile(output).catch(() => {})
+      }
     }
   }
 
-  async function extractWithFfmpeg(file: File) {
-    const inputName = "input-video"
-    const outputName = "audio.wav"
-
+  async function extractWithFfmpeg(file: File, signal: AbortSignal) {
     options.setIndeterminate(true)
     options.setStatus(options.tt("steps.loadingFfmpeg"), "busy")
-    const worker = await ensureFfmpeg()
-    options.setStatus(options.tt("steps.readingVideo"), "busy")
-    let outputData
-    try {
-      await worker.writeFile(inputName, new Uint8Array(await file.arrayBuffer()))
-      options.setStatus(options.tt("steps.extractingAudio"), "busy")
-      await worker.exec([
-        "-i",
-        inputName,
+    const data = await runFfmpeg(
+      file,
+      [
         "-vn",
         "-ac",
         "1",
         "-ar",
-        "16000",
+        String(SAMPLE_RATE),
+        "-af",
+        "aresample=async=1:first_pts=0",
         "-f",
-        "wav",
-        outputName,
-      ])
-
-      options.setStatus(options.tt("steps.readingAudio"), "busy")
-      options.setProgress(32)
-      outputData = await worker.readFile(outputName)
-    } finally {
-      await worker.deleteFile(inputName).catch(() => {})
-      await worker.deleteFile(outputName).catch(() => {})
-    }
-    options.applyProgress(34)
-
-    const bytes =
-      outputData instanceof Uint8Array
-        ? outputData
-        : new Uint8Array(outputData as ArrayBuffer)
-
-    options.setStatus(options.tt("steps.decodingAudio"), "busy")
-    let copied = await decodeWavPcm16(bytes, (ratio) => {
-      options.applyProgress(34 + ratio * 4)
-    })
-
-    if (!copied) {
-      options.startProgressCreep(34, 38, 2500)
-      const audioContext = new AudioContext({ sampleRate: 16000 })
-      try {
-        const decoded = await audioContext.decodeAudioData(bytes.slice().buffer)
-        copied = decoded.getChannelData(0)
-      } finally {
-        options.stopProgressCreep()
-        await audioContext.close()
-      }
-    }
-
-    options.setProgress(38)
-    return copied
+        "f32le",
+      ],
+      "speech.f32",
+      signal,
+    )
+    return new Float32Array(data.buffer, data.byteOffset, data.byteLength / 4)
   }
 
   async function remuxAudioToAacLc(file: File): Promise<Blob> {
-    const worker = await ensureFfmpeg()
-    const inputName = "export-source.mp4"
-    const outputName = "export-aac.mp4"
-    try {
-      await worker.writeFile(inputName, new Uint8Array(await file.arrayBuffer()))
-      await worker.exec([
-        "-i", inputName,
-        "-c:v", "copy",
-        "-c:a", "aac",
-        "-b:a", "192k",
-        "-ar", "44100",
-        outputName,
-      ])
-      const data = await worker.readFile(outputName)
-      // FFmpeg transfers a plain ArrayBuffer back from its worker.
-      const bytes = (
-        data instanceof Uint8Array ? data : new Uint8Array(data as ArrayBuffer)
-      ) as Uint8Array<ArrayBuffer>
-      return new Blob([bytes], { type: "video/mp4" })
-    } finally {
-      await worker.deleteFile(inputName).catch(() => {})
-      await worker.deleteFile(outputName).catch(() => {})
-    }
+    const data = await runFfmpeg(
+      file,
+      ["-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ar", "44100"],
+      "export-aac.mp4",
+    )
+    return new Blob([data], { type: "video/mp4" })
   }
 
-  return {
-    ensureFfmpeg,
-    decodeWavPcm16,
-    extractAudioBuffer,
-    remuxAudioToAacLc,
-  }
+  return { extractAudioBuffer, remuxAudioToAacLc }
 }

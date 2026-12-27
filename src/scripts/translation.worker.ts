@@ -9,31 +9,16 @@
 //   <- { id, type: "done", result? }         // request finished
 //   <- { id, type: "error", error, gpuFailed } // request failed
 
-import { env, pipeline } from "@huggingface/transformers"
+import { pipeline } from "@huggingface/transformers"
+import { workerDevice, modelProgress, type Device } from "./transformersRuntime.ts"
 
-env.allowLocalModels = false
-env.useBrowserCache = true
-
-let translator: any = null
+let translator: Awaited<ReturnType<typeof createTranslator>> | null = null
 let translatorModel = ""
 let translatorBackend: "marian" | "nllb" | "" = ""
-let translatorDevice: "webgpu" | "default" = "default"
+let translatorDevice: Device = "wasm"
 let loading: Promise<void> = Promise.resolve()
 
-const post = (msg: any) => (self as any).postMessage(msg)
-
-const progressCallback = (p: any) =>
-  post({ type: "progress", key: "translation", payload: p })
-
-// On Firefox's WebGPU, ONNX Runtime decoding is slow: Marian took 18 s on
-// Firefox 158 (macOS) for a batch WASM translates in 1.6 s. WASM it is.
-const IS_FIREFOX = /firefox/i.test(navigator.userAgent)
-
-async function gpuAdapter() {
-  if (IS_FIREFOX) return null
-  const gpu = (navigator as any).gpu
-  return (await gpu?.requestAdapter?.().catch(() => null)) || null
-}
+const post = (msg: unknown) => self.postMessage(msg)
 
 // A failed WebGPU attempt leaves ONNX Runtime unable to start WASM in this
 // worker, so WebGPU is only tried when an adapter exists, and a failure is
@@ -43,28 +28,18 @@ async function createTranslator(
   model: string,
   preferWebGPU: boolean,
   requireWebGPU: boolean,
-  dtypeOverride?: string,
+  dtypeOverride?: "fp16" | "fp32" | "q8",
 ) {
-  const baseOptions = { progress_callback: progressCallback }
-  const adapter = preferWebGPU ? await gpuAdapter() : null
-  const useWebGPU = !!adapter
-  translatorDevice = useWebGPU ? "webgpu" : "default"
-  if (!useWebGPU && requireWebGPU)
-    throw new Error(`WebGPU is required for ${backend} translation`)
+  translatorDevice = await workerDevice(preferWebGPU)
+  const useWebGPU = translatorDevice === "webgpu"
+  if (!useWebGPU && requireWebGPU) throw new Error(`WebGPU is required for ${backend} translation`)
 
-  // Explicit devices: transformers.js otherwise picks WebGPU whenever
-  // navigator.gpu exists, even when no adapter is available. fp16 halves the
-  // WebGPU download (fp32 NLLB alone is 3.5 GB); WASM uses 8-bit weights.
-  const dtype =
-    dtypeOverride ||
-    (useWebGPU ? (adapter.features?.has("shader-f16") ? "fp16" : "fp32") : "q8")
-  console.info(
-    `[translate] loading ${backend} on ${useWebGPU ? "WebGPU" : "WASM"} (${dtype})`,
-  )
+  const dtype = dtypeOverride ?? (useWebGPU ? "fp16" : "q8")
+  console.info(`[translate] loading ${backend} on ${useWebGPU ? "WebGPU" : "WASM"} (${dtype})`)
   return pipeline("translation", model, {
-    ...baseOptions,
-    device: useWebGPU ? "webgpu" : "wasm",
-    dtype: dtype as any,
+    progress_callback: modelProgress("translation"),
+    device: translatorDevice,
+    dtype,
   })
 }
 
@@ -73,21 +48,23 @@ async function ensureTranslator(
   model: string,
   preferWebGPU: boolean,
   requireWebGPU: boolean,
-  dtypeOverride?: string,
+  dtypeOverride?: "fp16" | "fp32" | "q8",
 ) {
   if (translator && translatorBackend === backend && translatorModel === model) return
-  translator = await createTranslator(
-    backend,
-    model,
-    preferWebGPU,
-    requireWebGPU,
-    dtypeOverride,
-  )
+  // Release the previous pair before allocating another model.
+  await translator?.dispose()
+  translator = null
+  translator = await createTranslator(backend, model, preferWebGPU, requireWebGPU, dtypeOverride)
   translatorBackend = backend
   translatorModel = model
 }
 
-async function runTranslation(payload: any) {
+async function runTranslation(payload: {
+  texts: string[]
+  src?: string
+  tgt?: string
+  generation?: Record<string, unknown>
+}) {
   if (!translator) throw new Error("Translation model is not loaded")
   const options =
     payload.src && payload.tgt
@@ -114,16 +91,16 @@ self.onmessage = async (event: MessageEvent) => {
       await loading
       post({ id, type: "done", result: { device: translatorDevice } })
     } else if (type === "translate") {
-      await loading.catch(() => {})
+      await loading
       post({ id, type: "done", result: await runTranslation(payload) })
     } else {
       post({ id, type: "error", error: `Unknown message type: ${type}` })
     }
-  } catch (err: any) {
+  } catch (err) {
     post({
       id,
       type: "error",
-      error: String(err?.message || err),
+      error: err instanceof Error ? err.message : String(err),
       gpuFailed: translatorDevice === "webgpu",
     })
   }

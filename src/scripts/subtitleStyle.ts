@@ -1,3 +1,5 @@
+import type { CaptionTrack } from "@/scripts/timeline.ts"
+import type { AppUi } from "@/scripts/ui.ts"
 import { $$ } from "@/scripts/dom.ts"
 import { estimatedWordsForSegment, type SubtitleWord } from "@/scripts/subtitles.ts"
 
@@ -124,7 +126,16 @@ export const CAPTION_PRESETS = [
   },
 ]
 
-export const captionStyle: any = {
+type CaptionPreset = (typeof CAPTION_PRESETS)[number]
+export type CaptionStyle = CaptionPreset["s"] & {
+  wordHighlight: boolean
+  position: StackAnchor | "custom"
+  customX: number
+  customY: number
+  secondary: boolean
+}
+
+export const captionStyle: CaptionStyle = {
   font: "sans",
   size: 1,
   color: "#ffffff",
@@ -142,7 +153,7 @@ export const captionStyle: any = {
   secondary: false,
 }
 
-export const transcriptionCaptionStyle: any = {
+export const transcriptionCaptionStyle: CaptionStyle = {
   font: "sans",
   size: 0.86,
   color: "#dbeafe",
@@ -160,9 +171,9 @@ export const transcriptionCaptionStyle: any = {
   secondary: false,
 }
 
-const captionStylesByTrack = new Map<string, any>()
+const captionStylesByTrack = new Map<string, CaptionStyle>()
 
-function cloneStyle(style: any) {
+function cloneStyle(style: CaptionStyle) {
   return { ...style }
 }
 
@@ -177,10 +188,12 @@ function trackStyleKey(role = "default", lang = "") {
 export function captionStyleForTrack(role = "default", lang = "") {
   if (!lang) return baseStyleForRole(role)
   const key = trackStyleKey(role, lang)
-  if (!captionStylesByTrack.has(key)) {
-    captionStylesByTrack.set(key, cloneStyle(baseStyleForRole(role)))
+  let style = captionStylesByTrack.get(key)
+  if (!style) {
+    style = cloneStyle(baseStyleForRole(role))
+    captionStylesByTrack.set(key, style)
   }
-  return captionStylesByTrack.get(key)
+  return style
 }
 
 export function captionStyleForRole(role = "default", lang = "") {
@@ -217,15 +230,15 @@ type StackAnchor = "top" | "middle" | "bottom"
 
 // Captions anchored at the same spot (a preset position or the same custom
 // point) stack instead of overlapping, with secondary tracks under the main one.
-export function captionStackGroups<T>(items: T[], styleOf: (item: T) => any) {
+export function captionStackGroups<T>(items: T[], styleOf: (item: T) => CaptionStyle) {
   const groups = new Map<string, { anchor: StackAnchor; items: T[] }>()
   items.forEach((item) => {
     const s = styleOf(item)
     const custom = s.position === "custom"
-    const position = custom || POSITION_POINTS[s.position] ? s.position : "bottom"
+    const position = s.position
     const key = custom ? `custom:${s.customX}:${s.customY}` : position
     const group = groups.get(key) || {
-      anchor: custom ? "middle" : position,
+      anchor: position === "custom" ? "middle" as const : position,
       items: [] as T[],
     }
     group.items.push(item)
@@ -266,7 +279,7 @@ export function hexToRgba(hex: string, alpha = 1) {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`
 }
 
-export function applyVisualStyle(el: HTMLElement, s: any) {
+export function applyVisualStyle(el: HTMLElement, s: CaptionPreset["s"]) {
   el.style.fontFamily = FONT_STACKS[s.font] || FONT_STACKS.sans
   el.style.fontWeight = String(s.weight || 600)
   el.style.fontStyle = s.italic ? "italic" : "normal"
@@ -291,8 +304,8 @@ export function createSubtitleStyleController({
   langName,
   onSelectTrack,
 }: {
-  ui: any
-  I18N: any
+  ui: AppUi
+  I18N: typeof import("@/scripts/i18n.ts").I18N
   langName: (code: string) => string
   /** A caption on the video was picked: its language becomes the one edited. */
   onSelectTrack?: (lang: string) => void
@@ -528,7 +541,7 @@ export function createSubtitleStyleController({
     applyCaptionStyle()
   }
 
-  function renderCaptionText(box: HTMLElement, track: any, time: number): boolean {
+  function renderCaptionText(box: HTMLElement, track: CaptionTrack, time: number): boolean {
     const style = boxStyle(box)
     const cached = captionTextCache.get(box)
     box.classList.toggle("is-word-highlight", !!style.wordHighlight)
@@ -879,6 +892,7 @@ export function createSubtitleStyleController({
       return
     }
 
+    if (position !== "top" && position !== "middle" && position !== "bottom") return
     activeStyle().position = position
     syncStyleControls()
     applyCaptionStyle()
@@ -891,13 +905,7 @@ export function createSubtitleStyleController({
   }
 
   function renderCaptions(
-    tracks: Array<{
-      lang: string
-      label: string
-      role?: string
-      text: string
-      segment?: any
-    }>,
+    tracks: CaptionTrack[],
     time = 0,
   ) {
     // Layer bounds are kept in sync by the resize/metadata listeners.
@@ -996,7 +1004,7 @@ export function createSubtitleStyleController({
     })
   }
 
-  function applyPreset(p: any) {
+  function applyPreset(p: CaptionPreset) {
     Object.assign(activeStyle(), p.s)
     setActivePresetId(p.id)
     applyCaptionStyle()
@@ -1042,7 +1050,7 @@ export function createSubtitleStyleController({
     }
 
     ui.styleToggle.addEventListener("click", () => {
-      const open = ui.styleControls.hidden
+      const open = !!ui.styleControls.hidden
       ui.styleControls.hidden = !open
       ui.styleToggle.setAttribute("aria-expanded", String(open))
       ui.styleToggle.classList.toggle("is-open", open)

@@ -1,18 +1,20 @@
+import type { TranscriptionProgress, transcribeAudio } from "@/scripts/asr/whisper.ts"
 import type { Downloads } from "@/scripts/downloads.ts"
 import { prettifyBytes } from "@/scripts/file.ts"
 import { langName } from "@/scripts/i18n.ts"
 import { ASR_MODEL, LANGS } from "@/scripts/languages.ts"
-import { createAudioService } from "@/scripts/media/audio.ts"
+import { AudioInputError, createAudioService } from "@/scripts/media/audio.ts"
 import type { SpeechRun } from "@/scripts/media/speech.ts"
 import type { Waveform } from "@/scripts/waveform.ts"
 import type { Stage } from "@/scripts/stageManager.ts"
+import type { createTransformersClient } from "@/scripts/transformersClient.ts"
 import {
+  type SubtitleSegment as Segment,
   normalizeLanguageCode,
   normalizeSegments,
 } from "@/scripts/subtitles.ts"
 import type { AppUi } from "@/scripts/ui.ts"
 
-type Segment = { start: number; end: number; text: string }
 type SegmentsByLang = Record<string, Segment[]>
 
 type GeneratedState = {
@@ -28,11 +30,11 @@ type GeneratedState = {
 type TranscriptionRequest = {
   file: File
   language: string
-  wordTimestamps: boolean
+  vocabulary: string
 }
 
 type TranscriptionJobResult = {
-  output: any
+  output: Awaited<ReturnType<typeof transcribeAudio>>
   runs: SpeechRun[]
   waveform: Waveform
   chunksDone: number
@@ -44,7 +46,15 @@ type TranscriptionJob = {
   promise: Promise<TranscriptionJobResult>
   result?: TranscriptionJobResult
   error?: unknown
+  extraction?: AbortController
+  attempt?: AbortController
+  detectedLanguage?: string
 }
+
+type WorkerResult = { audio: Float32Array } & (
+  | { cancelled: true }
+  | ({ cancelled?: false } & Omit<TranscriptionJobResult, "chunksDone">)
+)
 
 export type TranscriptPreview = { text: string; lang: string }
 
@@ -59,7 +69,7 @@ type ConfigStageOptions = {
     fallbackTotal?: number,
   ) => Promise<string>
   updateDownloadStatus: (key: string, state: string) => void
-  transformersClient: any
+  transformersClient: ReturnType<typeof createTransformersClient>
   translateSegments: (
     segments: Segment[],
     sourceLang: string,
@@ -175,20 +185,21 @@ export function createConfigStageController({
 
   function transcriptionKey(request: TranscriptionRequest) {
     const language = request.language || "auto"
-    const detail = request.wordTimestamps ? "words" : "segments"
-    return `${language}:${detail}`
+    return `${language}:${request.vocabulary}`
   }
 
   function canUpdateJobProgress(job: TranscriptionJob | null) {
     return !!job && job === progressOwner && isCurrentJob(job)
   }
 
-  async function extractJobAudio(job: TranscriptionJob) {
+  async function extractJobAudio(job: TranscriptionJob, onSignal?: () => void) {
     audioProgressJob = job
+    job.extraction = new AbortController()
     try {
-      return await extractAudioBuffer(job.request.file)
+      return await extractAudioBuffer(job.request.file, job.extraction.signal, onSignal)
     } finally {
-      audioProgressJob = null
+      job.extraction = undefined
+      if (audioProgressJob === job) audioProgressJob = null
     }
   }
 
@@ -207,13 +218,6 @@ export function createConfigStageController({
     },
     setIndeterminate: (on) => {
       if (canUpdateJobProgress(audioProgressJob)) setIndeterminate(on)
-    },
-    startProgressCreep: (from, ceiling, expected) => {
-      if (canUpdateJobProgress(audioProgressJob))
-        startProgressCreep(from, ceiling, expected)
-    },
-    stopProgressCreep: () => {
-      if (canUpdateJobProgress(audioProgressJob)) stopProgressCreep()
     },
   })
 
@@ -266,7 +270,7 @@ export function createConfigStageController({
     return {
       file,
       language: ui.inputLang.value || "",
-      wordTimestamps: true,
+      vocabulary: ui.vocabulary.value.trim().replace(/\s+/g, " "),
     }
   }
 
@@ -282,21 +286,21 @@ export function createConfigStageController({
 
   async function runTranscriptionJob(
     job: TranscriptionJob,
-    auto?: TranscriptionJob,
   ): Promise<TranscriptionJobResult> {
-    const { file, language, wordTimestamps } = job.request
     if (!isCurrentJob(job)) throw new Error("File changed")
 
-    // Auto-detection already forced this language for Whisper's decoder.
-    if (language && auto?.result?.output.language === language) return auto.result
-
-    // A sample click or direct upload can skip the hover preload.
+    // Start the model on the first nonzero audio packet, in parallel with
+    // the rest of the decoding. Silent and video-only files need no model.
     const recognizerStartedAt = performance.now()
     const cached = asrReady
-    const recognizerReady = ensureRecognizer()
-    recognizerReady.catch(() => {}) // Extraction may fail before we await it.
+    let recognizerReady: Promise<void> | undefined
+    const onSignal = () => {
+      if (!isCurrentJob(job)) return
+      recognizerReady = ensureRecognizer()
+      recognizerReady.catch(() => {}) // Extraction may fail before we await it.
+    }
     const reusedAudio = configAudio !== null
-    const audio = configAudio ?? (await extractJobAudio(job))
+    const audio = configAudio ?? (await extractJobAudio(job, onSignal))
     if (!isCurrentJob(job)) throw new Error("File changed")
     // Retain the same buffer for a retry if model loading fails. Ownership
     // passes to the worker below, or resetTranscriptionCache releases it.
@@ -330,7 +334,7 @@ export function createConfigStageController({
     }, 200)
 
     try {
-      await recognizerReady
+      await (recognizerReady ?? ensureRecognizer())
       if (!isCurrentJob(job)) throw new Error("File changed")
       logGeneration("recognizer:ready", {
         cached,
@@ -344,89 +348,95 @@ export function createConfigStageController({
       }
     }
 
-    const TR_START = 48
-    const TR_END = 90
-    const chunkSeconds = 30 - 2 * 5
-    const totalChunks = Math.max(1, Math.ceil(audioSeconds / chunkSeconds))
-    const chunkSpan = (TR_END - TR_START) / totalChunks
-    let chunksDone = 0
-    let lastChunkAt = performance.now()
-    let perChunkMs = Math.max(2000, (audioSeconds / totalChunks) * 900)
-
-    const transcribeStatus = () => {
-      setStatus(tt("steps.transcribing"), "busy")
-    }
-
-    if (canUpdateJobProgress(job)) {
-      transcribeStatus()
-      applyProgress(TR_START)
-      startProgressCreep(TR_START, TR_START + chunkSpan, perChunkMs)
-    }
-
-    const transcribeStartedAt = performance.now()
-    logGeneration("transcription:start", {
-      audioSeconds: Math.round(audioSeconds),
-      estimatedChunks: totalChunks,
-      language: language || "auto",
-      wordTimestamps,
-    })
-
-    transformersClient.setChunkHandler(() => {
-      const now = performance.now()
-      perChunkMs = Math.max(500, now - lastChunkAt)
-      lastChunkAt = now
-      chunksDone = Math.min(totalChunks, chunksDone + 1)
-      const floor = Math.min(TR_END, TR_START + chunksDone * chunkSpan)
-      const ceiling = Math.min(TR_END, floor + chunkSpan)
-
+    // The automatic preview can become a manual request while the model
+    // loads, or during decoding. Keep one owner for the PCM in either case.
+    configAudio = null
+    let pcm = audio
+    while (true) {
+      const request = job.request
+      const { language, vocabulary } = request
+      const attempt = new AbortController()
+      job.attempt = attempt
+      let chunksDone = 0
+      let completedRatio = 0
+      const transcribeStartedAt = performance.now()
+      logGeneration("transcription:start", {
+        audioSeconds: Math.round(audioSeconds),
+        language: language || "auto",
+        hasVocabulary: !!vocabulary,
+      })
       if (canUpdateJobProgress(job)) {
-        transcribeStatus()
-        stopProgressCreep()
-        applyProgress(floor)
-        if (chunksDone < totalChunks)
-          startProgressCreep(floor, ceiling, perChunkMs)
+        ui.configPartial.textContent = ""
+        setStatus(tt("steps.transcribing"), "busy")
+        setProgress(48)
       }
 
-      logGeneration("transcription:chunk", {
-        chunk: chunksDone,
-        estimatedChunks: totalChunks,
-        elapsedMs: Math.round(now - transcribeStartedAt),
-      })
-    })
+      const onProgress = (progress: TranscriptionProgress) => {
+        if (!canUpdateJobProgress(job) || attempt.signal.aborted) return
+        const { completed, total, language, preview } = progress
+        job.detectedLanguage = language
+        if (job.request.language && job.request.language !== language) {
+          attempt.abort()
+          return
+        }
+        const newBlock = progress.fraction == null
+        chunksDone = completed
+        // A retry can revisit an earlier timestamp in this same window.
+        completedRatio = Math.max(completedRatio, (completed + (progress.fraction ?? 0)) / total)
+        applyProgress(48 + 42 * completedRatio)
+        if (newBlock && total > 1 && completed < total)
+          setStatus(tt("steps.transcribingBlock", { current: completed + 1, total }), "busy")
+        if (preview) {
+          const recent = preview.trim().slice(-100)
+          ui.configPartial.textContent = preview.trim().length > 100
+            ? "…" + recent.replace(/^\S{1,20}\s/, "")
+            : recent
+          if (newBlock) onTranscriptPreview?.({ text: preview, lang: language })
+        }
+      }
 
-    // Jobs run serially. Transfer ownership instead of keeping a second
-    // 230 MB per hour for the rare case where WebGPU needs a CPU retry.
-    configAudio = null
-    const runTranscription = (pcm: Float32Array) =>
-      transformersClient.call(
-        "transcribe",
-        { audio: pcm, language: language || null, wordTimestamps },
-        [pcm.buffer],
-      )
+      const run = (audio: Float32Array): Promise<WorkerResult> => {
+        if (attempt.signal.aborted) return Promise.resolve({ cancelled: true, audio })
+        return transformersClient.call(
+          "transcribe",
+          { audio, language, vocabulary },
+          [audio.buffer],
+          { signal: attempt.signal, onProgress },
+        ) as Promise<WorkerResult>
+      }
 
-    try {
-      const result = await runTranscription(audio).catch(async (error: unknown) => {
-        if (!isCurrentJob(job) || !(error as { retryOnCpu?: boolean })?.retryOnCpu)
-          throw error
-        logGeneration("transcription:retry-on-cpu")
-        const retryAudio = await extractAudioBuffer(file)
-        if (!isCurrentJob(job)) throw new Error("File changed")
-        return runTranscription(retryAudio)
-      })
+      let result
+      try {
+        result = await run(pcm).catch(async (error: { retryOnCpu?: boolean; audio?: Float32Array }) => {
+          if (!isCurrentJob(job) || !error.retryOnCpu) throw error
+          logGeneration("transcription:retry-on-cpu")
+          if (canUpdateJobProgress(job)) setStatus(tt("steps.retryingSpeech"), "busy")
+          const retryAudio = error.audio ?? (await extractJobAudio(job))
+          if (!isCurrentJob(job)) throw new Error("File changed")
+          return run(retryAudio)
+        })
+      } catch (error) {
+        if (isCurrentJob(job)) configAudio = (error as { audio?: Float32Array }).audio ?? null
+        throw error
+      } finally {
+        job.attempt = undefined
+      }
       if (!isCurrentJob(job)) throw new Error("File changed")
-      configAudio = result.audio
+      pcm = result.audio
+      if (result.cancelled) continue
+      if (request !== job.request && (
+        vocabulary !== job.request.vocabulary ||
+        (job.request.language && job.request.language !== result.output.language)
+      )) continue
+
+      configAudio = pcm
       const { output, waveform, runs } = result
       logGeneration("transcription:done", {
         chunks: chunksDone,
         elapsedMs: Math.round(performance.now() - transcribeStartedAt),
       })
-      if (canUpdateJobProgress(job)) {
-        stopProgressCreep()
-        setProgress(TR_END)
-      }
+      if (canUpdateJobProgress(job)) setProgress(90)
       return { output, waveform, runs, chunksDone }
-    } finally {
-      transformersClient.setChunkHandler(null)
     }
   }
 
@@ -436,11 +446,23 @@ export function createConfigStageController({
       activeFile = request.file
     }
     const key = transcriptionKey(request)
-    const auto = transcriptionJobs.get(transcriptionKey({ ...request, language: "" }))
-    if (request.language && auto?.result?.output.language === request.language) return auto
     const existing = transcriptionJobs.get(key)
     if (existing && !existing.error) return existing
-    if (existing?.error) transcriptionJobs.delete(key)
+    const auto = transcriptionJobs.get(transcriptionKey({ ...request, language: "", vocabulary: "" }))
+    if (auto && !auto.error) {
+      if (!request.vocabulary && auto.result?.output.language === request.language) return auto
+      if (!auto.result) {
+        // Promote the pending preview. If detection is still in flight, its
+        // first progress event decides whether the current pass can continue.
+        transcriptionJobs.delete(auto.key)
+        auto.key = key
+        auto.request = request
+        transcriptionJobs.set(key, auto)
+        if (request.vocabulary || (auto.detectedLanguage && auto.detectedLanguage !== request.language))
+          auto.attempt?.abort()
+        return auto
+      }
+    }
 
     const job = {
       key,
@@ -448,7 +470,7 @@ export function createConfigStageController({
     } as TranscriptionJob
 
     job.promise = transcriptionQueue
-      .then(() => runTranscriptionJob(job, auto))
+      .then(() => runTranscriptionJob(job))
       .then(
         (result) => {
           job.result = result
@@ -472,8 +494,12 @@ export function createConfigStageController({
     configAudio = null
     audioProgressJob = null
     progressOwner = null
+    for (const job of transcriptionJobs.values()) {
+      job.extraction?.abort()
+      job.attempt?.abort()
+    }
     transcriptionJobs.clear()
-    transformersClient.setChunkHandler(null)
+    ui.configPartial.textContent = ""
     stopProgressCreep()
     setIndeterminate(false)
   }
@@ -483,7 +509,7 @@ export function createConfigStageController({
     const job = getOrCreateTranscriptionJob({
       file,
       language: "",
-      wordTimestamps: true,
+      vocabulary: "",
     })
     takeProgressOwnership(job)
     if (!job.result) {
@@ -492,20 +518,26 @@ export function createConfigStageController({
     }
     job.promise
       .then(({ output }) => {
-        if (!canUpdateJobProgress(job)) return
+        if (!canUpdateJobProgress(job) || ui.transcribeBtn.disabled) return
+        if (!output.chunks?.length) {
+          ui.configProgress.hidden = true
+          ui.configError.textContent = tt("noSpeech")
+          ui.configError.hidden = false
+          return
+        }
         onTranscriptPreview?.({
           text: String(output?.text ?? ""),
-          lang: normalizeLanguageCode(output?.language) || "",
+          lang: normalizeLanguageCode(output.language ?? "") || "",
         })
         setStatus(tt("transcriptionReady"), "ok")
         ui.configProgress.hidden = true
       })
       .catch((error) => {
         if (!isCurrentJob(job)) return
-        console.warn("[generate] early transcription failed", error)
         if (!canUpdateJobProgress(job)) return
-        if (downloads.asr.state === "error") {
-          ui.configError.textContent = tt("speechLoadError")
+        if (!(error instanceof AudioInputError)) console.warn("[generate] early transcription failed", error)
+        if (error instanceof AudioInputError || downloads.asr.state === "error") {
+          ui.configError.textContent = error instanceof AudioInputError ? error.message : tt("speechLoadError")
           ui.configError.hidden = false
         }
         setProgress(0)
@@ -549,7 +581,7 @@ export function createConfigStageController({
       if (reusedTranscription) {
         logGeneration("transcription:cache-hit", {
           language: request.language || "auto",
-          wordTimestamps: request.wordTimestamps,
+          hasVocabulary: !!request.vocabulary,
         })
       }
       const { output, waveform, runs, chunksDone } = await job.promise
@@ -564,12 +596,13 @@ export function createConfigStageController({
 
       stopProgressCreep()
       setProgress(90)
+      ui.configPartial.textContent = ""
       setStatus(tt("steps.buildingLines"), "busy")
       applyProgress(92)
 
       const normalizeStartedAt = performance.now()
       const detectedLang =
-        normalizeLanguageCode(output?.language) ||
+        normalizeLanguageCode(output.language ?? "") ||
         normalizeLanguageCode(ui.inputLang.value) ||
         "en"
       const vw = ui.configVideo?.videoWidth || ui.video?.videoWidth || 0
@@ -600,7 +633,7 @@ export function createConfigStageController({
         targets.includes(target)
 
       const TX_START = 92
-      const TX_SPAN = 100 - TX_START
+      const TX_SPAN = 99 - TX_START
       const segmentsByLang: SegmentsByLang = {}
       let done = 0
 
@@ -670,11 +703,12 @@ export function createConfigStageController({
     } catch (error) {
       if (!isCurrentJob(job)) return
       stopProgressCreep()
-      console.error(error)
-      console.warn("[generate] failed", {
-        elapsedMs: Math.round(performance.now() - generationStartedAt),
-        error,
-      })
+      if (!(error instanceof AudioInputError)) {
+        console.error("[generate] failed", {
+          elapsedMs: Math.round(performance.now() - generationStartedAt),
+          error,
+        })
+      }
       const message = error instanceof Error && error.message ? error.message : tt("genError")
       setStatus(message, "error")
       setProgress(0)

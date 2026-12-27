@@ -27,8 +27,8 @@ No uploads. No backend. No API keys.
 ## What it does
 
 1. **Upload a video or audio** — drag & drop or browse. Supports MP4, MOV, WebM, MKV, MP3, WAV, and OGG.
-2. **Configure languages** — pick the audio language (or auto-detect) and the subtitle language.
-3. **Generate subtitles** — Whisper transcribes the audio; NLLB translates when needed.
+2. **Configure languages** — pick the audio language (or auto-detect) and the subtitle language. Optionally add names and technical terms to help with spelling.
+3. **Generate subtitles** — preview words as Whisper transcribes and translate them locally if needed.
 4. **Edit in the timeline** — fix text, timing, and styling with undo/redo.
 5. **Export** — download an `.srt` file or a new video with burned-in captions (video files only).
 
@@ -36,14 +36,14 @@ Everything runs client-side. Your files never leave your device.
 
 ## Features
 
-- **AI transcription** — [Whisper](https://huggingface.co/Xenova/whisper-base) via [transformers.js](https://huggingface.co/docs/transformers.js), with optional WebGPU acceleration.
-- **AI translation** — [NLLB-200](https://huggingface.co/Xenova/nllb-200-distilled-600M) for multilingual subtitle tracks.
+- **AI transcription** — [Whisper Base](https://huggingface.co/Xenova/whisper-base) via [Transformers.js](https://huggingface.co/docs/transformers.js), with word timestamps, WebGPU acceleration and threaded WASM.
+- **AI translation** — browser AI, MarianMT or [NLLB-200](https://huggingface.co/Xenova/nllb-200-distilled-600M), depending on the browser and language pair.
 - **Subtitle editor** — segment list, timeline scrubbing, multi-language tracks, caption presets (font, color, background, outline, position).
 - **Export options**
   - `.srt` subtitle file
-  - MP4 with hard-coded subtitles (WebCodecs + [mediabunny](https://github.com/Vanilagy/mediabunny) when available; canvas + MediaRecorder as fallback)
+  - MP4 or WebM with burned-in subtitles using WebCodecs and [Mediabunny](https://github.com/Vanilagy/mediabunny), with canvas and MediaRecorder as a fallback
 - **Internationalization** — English (default) and Spanish, with static pages per locale.
-- **Offline-friendly models** — AI weights are downloaded once and cached in the browser (IndexedDB).
+- **Model caching** — model weights are reused from the browser's Cache Storage when available.
 - **Audio-only mode** — upload MP3, WAV, or OGG files to generate subtitle files without needing video.
 
 ## Tech stack
@@ -52,15 +52,15 @@ Everything runs client-side. Your files never leave your device.
 | --- | --- |
 | Framework | [Astro 7](https://astro.build) (static site) |
 | Styling | [Tailwind CSS 4](https://tailwindcss.com) |
-| Speech recognition | [@xenova/transformers](https://www.npmjs.com/package/@xenova/transformers) (Whisper) |
-| Translation | transformers.js (NLLB-200) |
-| Audio extraction | [@ffmpeg/ffmpeg](https://ffmpegwasm.netlify.app) (WASM) |
-| Video export | [mediabunny](https://www.npmjs.com/package/mediabunny) + WebCodecs |
+| Speech recognition | [@huggingface/transformers](https://www.npmjs.com/package/@huggingface/transformers) (Whisper Base) |
+| Translation | Browser Prompt API, MarianMT, NLLB-200 |
+| Audio extraction | Mediabunny and WebCodecs, with Web Audio and [FFmpeg WASM](https://ffmpegwasm.netlify.app) fallbacks |
+| Video export | Mediabunny and WebCodecs, with an [AAC-LC encoder](https://mediabunny.dev/guide/extensions/aac-encoder) loaded on demand |
 | Deployment | [Cloudflare Workers](https://workers.cloudflare.com) (static assets) |
 
 ## Requirements
 
-- **Node.js** ≥ 22.12.0
+- **Node.js** ≥ 24
 - **pnpm** (recommended package manager for this repo)
 
 For end users, a modern Chromium-based browser (Chrome, Edge, Brave) or Firefox is recommended. Safari works but WebCodecs export may fall back to the slower MediaRecorder path.
@@ -89,6 +89,9 @@ No environment variables or external services are required for local development
 | `pnpm build` | Build the Worker and assets in `.cloudflare/output/` |
 | `pnpm preview` | Preview the production build locally |
 | `pnpm run deploy` | Build and deploy to Cloudflare Workers |
+| `bun check` / `bun lint --all` | Check TypeScript and lint the source |
+| `bun test` | Run offline tests. Build first to include generated pages. |
+| `bun scripts/benchmark-whisper.mjs --long` | Compare native CPU inference on the included demos with FFmpeg and real model weights. See [the benchmark notes](WHISPER_FIX.md). |
 
 ## Project structure
 
@@ -99,20 +102,26 @@ src/
 ├── layouts/          # HTML shell, hreflang, meta tags
 ├── pages/            # Routes: / (en), /es/ (es)
 ├── scripts/
-│   ├── app.ts        # Main client logic (state, transcription, export)
-│   ├── transcriber.worker.ts  # Web Worker for AI models
+│   ├── app.ts        # File selection and deferred session loading
+│   ├── session.ts    # State, media, transcription and export
+│   ├── asr/          # Window planning, language detection and word alignment
+│   ├── media/        # Audio decoding, resampling, speech intervals and AAC support
+│   ├── transcriber.worker.ts  # Speech recognition
+│   ├── translation.worker.ts  # Local translation models
 │   └── dom.ts        # DOM helpers
 └── styles/           # Global and app-specific CSS
 ```
 
-The app is a multi-stage SPA embedded in static Astro pages. Server-rendered copy lives in `src/i18n/ui.ts`; the build extracts the editor markup and runtime strings for each locale into a versioned asset. The file picker loads it alongside the session script and stylesheet. The AI models load after a file or sample is selected.
+The app is a multi-stage SPA embedded in static Astro pages. Server-rendered copy lives in `src/i18n/ui.ts`. The build extracts the editor markup and runtime strings for each locale into a versioned asset. The file picker loads it alongside the session script and stylesheet. Whisper loads after a file or sample is selected.
 
 ## Architecture notes
 
-- **Main thread** — UI, video playback, timeline, FFmpeg orchestration, export rendering.
-- **Transcriber worker** — loads Whisper/NLLB and runs inference off the main thread so the UI stays responsive.
-- **FFmpeg worker** — extracts audio from the uploaded video before transcription.
-- **Model downloads** — fetched from Hugging Face on first use (~150 MB for Whisper base + translation model). Progress is shown in the status dock; models can be cleared from the downloads panel.
+- **Main thread** — UI, video playback, timeline, media orchestration and export rendering.
+- **Audio worker** — decodes packets into mono 16 kHz PCM and preserves offsets relative to the video. The first nonzero audio starts Whisper while decoding continues. No intermediate WAV is required. Web Audio can decode short files without WebCodecs. As a last resort, FFmpeg reads the input through WORKERFS when available.
+- **Transcriber worker** — receives 16 kHz mono audio by transfer. It transcribes one window at a time and sends partial text, final word times, speech intervals and waveform peaks.
+- **Translation worker** — loads a local translation model only when needed. MarianMT uses short sentences as context and keeps the original cue timings.
+- **Video export** — reuses compatible AAC-LC packets in MP4. When encoding is needed, a short test checks the browser's AAC encoder. If it fails, a small libavcodec-based encoder runs during export. Sources such as HE-AAC may still require the full FFmpeg core.
+- **Model downloads** — Whisper Base weights take about 77 MB on WASM or 110 MB on WebGPU. The runtime and optional translation models download separately. The downloads panel displays progress and lets you clear cached models.
 
 ### Browser capabilities
 
@@ -120,7 +129,7 @@ The app is a multi-stage SPA embedded in static Astro pages. Server-rendered cop
 | --- | --- |
 | WebGPU | Faster Whisper inference (when supported) |
 | WebCodecs | Fast MP4 export with burned-in subtitles |
-| SharedArrayBuffer / cross-origin isolation | Required by FFmpeg WASM in some environments |
+| SharedArrayBuffer / cross-origin isolation | Enables multi-threaded ONNX inference when available |
 
 ## Deployment
 

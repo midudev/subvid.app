@@ -1,9 +1,11 @@
+import type { AppUi } from "@/scripts/ui.ts"
 import { cutAt, type TimeRange } from "@/scripts/cuts.ts"
 import {
   findSegmentIndexAt,
   formatClock,
   MIN_SUBTITLE_DURATION,
   wordsForDraggedBlock,
+  type SubtitleSegment,
   type SubtitleWord,
 } from "@/scripts/subtitles.ts"
 import { peakBetween, type Waveform } from "@/scripts/waveform.ts"
@@ -12,23 +14,23 @@ type TimelineTrack = {
   lang: string
   label: string
   role?: string
-  segments: any[]
+  segments: SubtitleSegment[]
   hidden?: boolean
   locked?: boolean
 }
 
-type CaptionTrack = {
+export type CaptionTrack = {
   lang: string
   label: string
   role?: string
   text: string
-  segment?: any
+  segment?: SubtitleSegment
 }
 
 type TimelineOptions = {
-  ui: any
+  ui: AppUi
   tt?: (path: string, vars?: Record<string, unknown>) => string
-  currentSegments: () => any[]
+  currentSegments: () => SubtitleSegment[]
   visibleTracks?: () => TimelineTrack[]
   activeLang?: () => string
   setActiveLang?: (lang: string) => void
@@ -79,7 +81,17 @@ export function createTimelineController(options: TimelineOptions) {
   const SCRUB_SEEK_MIN_INTERVAL = 45
   const SCRUB_SEEK_EPSILON = 0.025
   let tlPxPerSec = 90
-  let tlDrag: any = null
+  let tlDrag: {
+    index: number
+    lang: string
+    seg: SubtitleSegment
+    original: SubtitleSegment
+    block: HTMLElement
+    mode: string
+    startX: number
+    moved: boolean
+    before: string | null
+  } | null = null
   let scrubbing = false
   let scrubRaf = 0
   let scrubSeekRaf = 0
@@ -149,7 +161,7 @@ export function createTimelineController(options: TimelineOptions) {
     }
   }
 
-  function segmentSeekTime(seg: any) {
+  function segmentSeekTime(seg: SubtitleSegment) {
     const start = Math.max(0, Number(seg?.start) || 0)
     const end = Number.isFinite(seg?.end) ? Number(seg.end) : start + 0.5
     return Math.min(start + 0.001, Math.max(start, end - 0.001))
@@ -175,7 +187,7 @@ export function createTimelineController(options: TimelineOptions) {
   }
 
   function renderRuler(dur: number) {
-    let step = 1
+    let step: number
     if (tlPxPerSec < 24) step = 15
     else if (tlPxPerSec < 45) step = 10
     else if (tlPxPerSec < 80) step = 5
@@ -538,7 +550,7 @@ export function createTimelineController(options: TimelineOptions) {
     const { block, moved, seg, index, lang, before } = tlDrag
     block.classList.remove("is-dragging")
     tlDrag = null
-    if (moved) {
+    if (moved && before !== null) {
       pushHistory(before)
       segmentsForLang(lang).sort((a, b) => a.start - b.start)
       renderSegments()
@@ -605,8 +617,12 @@ export function createTimelineController(options: TimelineOptions) {
     if (ui.vpVolume) ui.vpVolume.value = String(muted ? 0 : ui.video.volume)
   }
 
+  const doc = document as Document & {
+    webkitFullscreenElement?: Element
+    webkitExitFullscreen?: () => void
+  }
+
   function isFullscreen() {
-    const doc = document as any
     return (
       (doc.fullscreenElement || doc.webkitFullscreenElement) === ui.videoPreview
     )
@@ -689,24 +705,26 @@ export function createTimelineController(options: TimelineOptions) {
   }
 
   function wireTimeline() {
-    ui.timelineTrack?.addEventListener("pointerdown", (event: any) => {
+    ui.timelineTrack?.addEventListener("pointerdown", (event) => {
+      if (!(event.target instanceof Element)) return
       if (event.target.closest(".tl-block, .tl-track-controls")) return
       beginScrub(event)
     })
-    ui.timelineTrack?.addEventListener("pointermove", (event: any) => {
+    ui.timelineTrack?.addEventListener("pointermove", (event) => {
       if (scrubbing) scrubToClientX(event.clientX)
     })
     ui.timelineTrack?.addEventListener("pointerup", endScrub)
     ui.timelineTrack?.addEventListener("pointercancel", endScrub)
 
-    ui.timelineBlocks?.addEventListener("pointerdown", (event: any) => {
+    ui.timelineBlocks?.addEventListener("pointerdown", (event) => {
+      if (!(event.target instanceof Element)) return
       if (event.target.closest(".tl-track-controls")) {
         event.stopPropagation()
         return
       }
-      const block = event.target.closest(".tl-block")
+      const block = event.target.closest<HTMLElement>(".tl-block")
       if (!block) return
-      const handle = event.target.closest(".tl-handle")
+      const handle = event.target.closest<HTMLElement>(".tl-handle")
       const index = Number(block.dataset.index)
       const lang = block.dataset.lang || activeTrackLang()
       const seg = segmentsForLang(lang)[index]
@@ -725,7 +743,7 @@ export function createTimelineController(options: TimelineOptions) {
         lang,
         seg,
         block,
-        mode: handle ? handle.dataset.edge : "move",
+        mode: handle?.dataset.edge ?? "move",
         startX: event.clientX,
         original: { ...seg },
         moved: false,
@@ -735,7 +753,7 @@ export function createTimelineController(options: TimelineOptions) {
       block.classList.add("is-dragging")
     })
 
-    ui.timelineBlocks?.addEventListener("pointermove", (event: any) => {
+    ui.timelineBlocks?.addEventListener("pointermove", (event) => {
       if (!tlDrag) return
       const dx = event.clientX - tlDrag.startX
       const dt = dx / tlPxPerSec
@@ -767,12 +785,13 @@ export function createTimelineController(options: TimelineOptions) {
     ui.timelineBlocks?.addEventListener("pointerup", endTimelineDrag)
     ui.timelineBlocks?.addEventListener("pointercancel", endTimelineDrag)
 
-    ui.timelineBlocks?.addEventListener("click", (event: any) => {
-      const button = event.target.closest(".tl-track-btn")
+    ui.timelineBlocks?.addEventListener("click", (event) => {
+      if (!(event.target instanceof Element)) return
+      const button = event.target.closest<HTMLElement>(".tl-track-btn")
       if (!button) return
       event.preventDefault()
       event.stopPropagation()
-      const row = button.closest(".tl-track-row")
+      const row = button.closest<HTMLElement>(".tl-track-row")
       const lang = row?.dataset.lang
       if (!lang) return
       if (button.dataset.action === "visibility") toggleTrackHidden?.(lang)
@@ -815,11 +834,10 @@ export function createTimelineController(options: TimelineOptions) {
     ui.video.addEventListener("volumechange", syncVolumeUi)
 
     ui.vpFullscreen?.addEventListener("click", () => {
-      const doc = document as any
       if (isFullscreen()) {
         ;(doc.exitFullscreen || doc.webkitExitFullscreen)?.call(document)
       } else {
-        const el = ui.videoPreview as any
+        const el = ui.videoPreview as HTMLElement & { webkitRequestFullscreen?: () => void }
         ;(el?.requestFullscreen || el?.webkitRequestFullscreen)?.call(el)
       }
     })

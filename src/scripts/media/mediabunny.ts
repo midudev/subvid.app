@@ -1,7 +1,9 @@
-// Only the parts of mediabunny the app uses, so the bundler can drop the rest
-// (encoders, sinks and formats nothing here touches).
+import { MATROSKA, MP4, MPEG_TS, QTFF, WEBM } from "mediabunny"
+
+// Local video containers only. HLS playlists require a network-backed source.
+export const VIDEO_FORMATS = [MP4, QTFF, MATROSKA, WEBM, MPEG_TS]
+
 export {
-  ALL_FORMATS,
   BlobSource,
   BufferTarget,
   canEncodeVideo,
@@ -10,6 +12,5 @@ export {
   Mp4OutputFormat,
   Output,
   VideoSample,
-  WavOutputFormat,
   WebMOutputFormat,
 } from "mediabunny"
