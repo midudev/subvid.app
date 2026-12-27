@@ -1,3 +1,4 @@
+import type { Downloads } from "@/scripts/downloads.ts"
 import {
   builtInBackendLabel,
   resolveTranslationBackend,
@@ -220,7 +221,7 @@ function logLocalTranslationBatch({
 }
 
 type TranslationServiceOptions = {
-  downloads: any
+  downloads: Downloads
   renderDownloads: () => void
   updateDownloadStatus: (key: string, state: string) => void
   transformersClient: {
@@ -272,12 +273,17 @@ export function createTranslationService(options: TranslationServiceOptions) {
     options.updateDownloadStatus("translation", "downloading")
     options.downloads.translation.readyNote = ""
     options.setStatus(options.tt("steps.downloadingTranslation"), "busy")
-    await options.transformersClient.call("ensure-translation", {
-      backend,
-      model,
-      webgpu: hasWebGPU,
-      requireWebGPU,
-    })
+    try {
+      await options.transformersClient.call("ensure-translation", {
+        backend,
+        model,
+        webgpu: hasWebGPU,
+        requireWebGPU,
+      })
+    } catch (error) {
+      options.updateDownloadStatus("translation", "error")
+      throw error
+    }
     translationReady = true
     options.updateDownloadStatus("translation", "ready")
   }

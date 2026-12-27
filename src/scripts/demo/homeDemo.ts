@@ -1,4 +1,3 @@
-import spriteUrl from "@/assets/demo/interview.webp?url"
 import { createDitherScene, FRAME } from "@/scripts/demo/ditherScene.ts"
 import {
   DEMO_CUES,
@@ -44,7 +43,7 @@ function formatTimecode(seconds: number) {
   return `00:00:${s},${String(ms % 1000).padStart(3, "0")}`
 }
 
-export function initHomeDemo(root: HTMLElement) {
+export function initHomeDemo(root: HTMLElement, source: HTMLImageElement) {
   const screen = root.querySelector<HTMLElement>(".demo-screen")
   const canvas = root.querySelector<HTMLCanvasElement>(".demo-canvas")
   const statusText = root.querySelector<HTMLElement>(".demo-status-value")
@@ -73,7 +72,7 @@ export function initHomeDemo(root: HTMLElement) {
   })
   const steps = [...document.querySelectorAll<HTMLElement>("[data-demo-step]")]
   const copy = root.dataset
-  const scene = createDitherScene(canvas, spriteUrl, () => {
+  const scene = createDitherScene(canvas, source, () => {
     sceneKey = ""
     update(...current)
   })
@@ -84,6 +83,14 @@ export function initHomeDemo(root: HTMLElement) {
   let last = 0
   let raf = 0
   let visible = false
+  let paused = false
+  const toggle = root.querySelector<HTMLButtonElement>(".demo-toggle")!
+  toggle.addEventListener("click", () => {
+    paused = !paused
+    toggle.classList.toggle("is-paused", paused)
+    toggle.setAttribute("aria-label", paused ? toggle.dataset.resume! : toggle.dataset.pause!)
+    sync()
+  })
   let sceneKey = ""
   let status = ""
   let statusSize = ""
@@ -211,7 +218,8 @@ export function initHomeDemo(root: HTMLElement) {
   }
 
   function sync() {
-    const shouldRun = visible && !document.hidden && !reduceMotion.matches
+    toggle.hidden = reduceMotion.matches
+    const shouldRun = visible && !paused && !document.hidden && !reduceMotion.matches
     if (shouldRun && !raf) {
       last = performance.now()
       raf = requestAnimationFrame(tick)
@@ -240,6 +248,7 @@ export function initHomeDemo(root: HTMLElement) {
 
   const uploadStage = root.closest<HTMLElement>("#stage-upload")
   if (uploadStage) {
+    if (uploadStage.hidden) scene.suspend()
     new MutationObserver(() => {
       if (uploadStage.hidden) {
         scene.suspend()

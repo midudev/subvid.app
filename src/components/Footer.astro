@@ -10,6 +10,7 @@ const localePath = (code: string) => (code === defaultLang ? "/" : `/${code}/`)
 ---
 
 <footer class="upload-footer">
+  <slot />
   <span class="footer-credit">
     {t.footer.developedBy}
     <a
@@ -50,6 +51,7 @@ const localePath = (code: string) => (code === defaultLang ? "/" : `/${code}/`)
         <a
           class="footer-lang-link"
           href={localePath(code)}
+          lang={code}
           hreflang={code}
           data-locale={code}
           aria-current={code === current ? "true" : undefined}

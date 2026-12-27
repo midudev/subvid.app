@@ -28,6 +28,8 @@ const structuredData = {
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
   name: t.meta.siteName,
+  isAccessibleForFree: true,
+  featureList: t.hero.steps.map((step) => step.text),
   applicationCategory: "MultimediaApplication",
   operatingSystem: "Web",
   url: canonicalUrl,
@@ -44,10 +46,7 @@ const structuredData = {
     name: "midudev",
     url: "https://midu.dev",
   },
-  sameAs: [
-    "https://github.com/midudev/subvid.app",
-    "https://midu.dev",
-  ],
+  sameAs: "https://github.com/midudev/subvid.app",
 }
 ---
 
@@ -66,7 +65,6 @@ const structuredData = {
     <meta name="color-scheme" content="light dark" />
     <meta name="robots" content={noindex ? "noindex, nofollow" : "index, follow, max-image-preview:large"} />
     <meta name="description" content={description} />
-    <meta name="keywords" content={t.meta.keywords} />
     <meta name="author" content="midudev" />
     <link rel="canonical" href={canonicalUrl} />
     {
@@ -98,7 +96,7 @@ const structuredData = {
     <meta name="twitter:image" content={imageUrl} />
     <meta name="twitter:image:alt" content={t.meta.imageAlt} />
     <title>{title}</title>
-    <script type="application/ld+json" set:html={JSON.stringify(structuredData)} />
+    <script type="application/ld+json" set:html={JSON.stringify(structuredData).replaceAll("<", "\\u003c")} />
   </head>
   <body>
     <slot />

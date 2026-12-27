@@ -38,25 +38,22 @@ const samples = [
       <p class="hero-sub">{t.hero.sub}</p>
     </div>
 
-    <div
+    <input id="video-input" type="file" accept="video/*,audio/*" hidden />
+    <button
+      type="button"
       id="dropzone"
       class="dropzone"
-      role="button"
-      tabindex="0"
-      data-default-label={t.hero.dropLabel}
-      data-default-hint={t.hero.dropHint}
       data-load-error={t.hero.loadError}
       data-unsupported-label={t.hero.dropUnsupportedLabel}
       data-unsupported-hint={t.hero.dropUnsupportedHint}
     >
-      <input id="video-input" type="file" accept="video/*,audio/*" hidden />
       <DropzoneIcon class="dz-icon" />
       <strong id="dropzone-label" class="dz-label">{t.hero.dropLabel}</strong>
       <span class="dz-button">{t.hero.dropButton}</span>
       <span id="dropzone-hint" class="dz-hint" aria-live="polite">
         {t.hero.dropHint}
       </span>
-    </div>
+    </button>
 
     <div class="samples">
       <p class="samples-head">
@@ -76,10 +73,10 @@ const samples = [
                   <Image
                     src={sample.poster}
                     alt=""
-                    widths={[144, 192, 288, 384, 480]}
-                    sizes="(min-width: 960px) 137px, (min-width: 640px) 193px, calc((100vw - 60px) / 3)"
-                    format="webp"
-                    quality={82}
+                    widths={[96, 112, 144, 192, 224, 288, 384, 480]}
+                    sizes="(min-width: 960px) min(139px, calc(12.53vw - 12px)), (min-width: 640px) 193px, calc((100vw - 60px) / 3)"
+                    format="avif"
+                    quality={64}
                     loading="eager"
                     decoding="async"
                     fetchpriority="low"
@@ -100,5 +97,17 @@ const samples = [
     <Steps demo />
   </div>
 
-  <Footer />
+  <Footer>
+    <details class="help">
+      <summary>{t.help.title}</summary>
+      <dl>
+        {t.help.items.map(([question, answer]) => (
+          <>
+            <dt>{question}</dt>
+            <dd>{answer}</dd>
+          </>
+        ))}
+      </dl>
+    </details>
+  </Footer>
 </section>

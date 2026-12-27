@@ -54,6 +54,26 @@ function loadSession() {
 
 wireUploadStage(loadSession);
 
+// Keep the animation and its renderer off the critical path on short screens.
+const demo = $<HTMLElement>("[data-demo]");
+const observer = new IntersectionObserver(
+  ([entry]) => {
+    if (!entry.isIntersecting) return;
+    observer.disconnect();
+    const sprite = $<HTMLLinkElement>("#demo-sprite");
+    const source = new Image();
+    source.decoding = "async";
+    source.src = sprite.href;
+    void import("@/scripts/demo/homeDemo.ts")
+      .then(({ initHomeDemo }) => initHomeDemo(demo, source))
+      .catch(() => {
+        demo.hidden = true;
+      });
+  },
+  { rootMargin: "48px" },
+);
+observer.observe(demo);
+
 // Returning visitors can manage cached models without starting inference
 // or fetching the editor until they actually open the panel.
 const dock = $("#status-dock");

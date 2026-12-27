@@ -110,9 +110,9 @@
 }
 /* The title is "spoken" word by word, mirroring the editor's word animation. */
 .hero-word {
-  opacity: 0.22;
+  opacity: 0.6;
   animation: word-spoken 360ms ease forwards;
-  animation-delay: calc(250ms + var(--i) * 260ms);
+  animation-delay: calc(var(--i) * 180ms);
 }
 .hero-sub {
   max-width: 40ch;
@@ -126,6 +126,7 @@
   cursor: progress;
 }
 .dropzone {
+  appearance: none;
   position: relative;
   isolation: isolate;
   display: grid;
@@ -333,6 +334,31 @@
   width: 100%;
   height: 100%;
   image-rendering: pixelated;
+}
+.demo-toggle {
+  position: absolute;
+  top: 0.75rem;
+  right: 0.75rem;
+  display: grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
+  border: 1px solid #fff4;
+  border-radius: 50%;
+  color: white;
+  background: #000b;
+  cursor: pointer;
+}
+.demo-toggle:hover {
+  background: #000;
+}
+.demo-toggle:focus-visible {
+  outline-color: white;
+}
+.demo-toggle.is-paused svg:first-child,
+.demo-toggle:not(.is-paused) svg:last-child {
+  display: none;
 }
 .demo-file {
   position: absolute;
@@ -615,8 +641,36 @@
 .stage-upload .upload-footer {
   margin-top: auto;
 }
+.help {
+  color: var(--text-2);
+}
+.help summary {
+  cursor: pointer;
+  width: fit-content;
+}
+.help summary:hover,
+.help[open] summary {
+  color: var(--text);
+}
+.help[open] {
+  flex-basis: 100%;
+}
+.help dl {
+  max-width: 68ch;
+  font-size: 0.9375rem;
+  text-wrap: pretty;
+}
+.help dt {
+  margin-top: 1rem;
+  font-weight: 600;
+  color: var(--text);
+}
+.help dd {
+  margin: 0.25rem 0 0;
+}
 .footer-credit {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.3rem;
 }
@@ -710,9 +764,18 @@
   align-items: center;
   gap: 0.5rem;
 }
+/* On narrow screens the dock would cover the demo controls while scrolling. */
+@media (max-width: 959px) {
+  .status-dock:not(.panel-open) {
+    position: absolute;
+  }
+}
 .status-label {
   font-size: 0.75rem;
   color: var(--text-2);
+  max-width: calc(100vw - 12rem);
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 .status-label:empty,

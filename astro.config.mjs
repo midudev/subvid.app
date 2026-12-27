@@ -8,21 +8,13 @@ import tailwindcss from '@tailwindcss/vite';
 import cloudflare from '@astrojs/cloudflare';
 import sitemap from '@astrojs/sitemap';
 
-// Workers the landing starts right away: their script is fetched with the
-// page (and served from the HTTP cache to the worker) instead of being
-// requested once the module that spawns them has run.
-const PRELOADED_WORKERS = ['ditherScene.worker'];
 // Marker Home.astro leaves at the end of the landing markup.
 const LANDING_END = '<span id="landing-end" hidden></span>';
 
 /**
- * Extracts the localized session UI and adds `<link rel="modulepreload">` to every prerendered page for its module
- * scripts, the chunks they import statically and the workers listed above.
- * The scripts sit at the very end of the document and their imports are only
- * known once they run, so without the hints each level costs a round trip.
- * The hints go right after the landing markup: early enough to download while
- * the rest of the HTML arrives, late enough not to compete with the part of
- * it the first paint needs.
+ * Extract the localized editor UI and start fetching the demo alongside
+ * the upload module on wide screens. On mobile the observer decides when
+ * it's close enough to fetch. The worker starts once the demo runs.
  * @returns {import('astro').AstroIntegration}
  */
 function optimizeLanding() {
@@ -59,31 +51,15 @@ function optimizeLanding() {
           const entries = [...html.matchAll(/<script type="module" src="([^"]+)"/g)].map(
             (match) => match[1]
           );
-          /** @type {Set<string>} */
-          const modules = new Set();
-          /** @type {Set<string>} */
-          const workers = new Set();
-          const visit = async (/** @type {string} */ url) => {
-            if (modules.has(url)) return;
-            modules.add(url);
-            const code = await read(url);
-            const base = url.slice(0, url.lastIndexOf('/') + 1);
-            for (const [, name] of code.matchAll(/(?:from|import)\s*["']\.\/([\w.-]+\.js)["']/g)) {
-              await visit(base + name);
-            }
-            for (const [, name] of code.matchAll(/([\w.-]+\.worker-[\w-]+\.js)/g)) {
-              if (PRELOADED_WORKERS.some((worker) => name.startsWith(worker))) workers.add(base + name);
-            }
-          };
-          for (const entry of entries) await visit(entry);
-
-          const links = [...modules, ...workers]
-            .map((url) => {
-              const media = workers.has(url) ? ' media="(min-width: 960px)"' : '';
-              return `<link rel="modulepreload" href="${url}"${media}>`;
-            })
-            .join('');
-          await writeFile(file, html.replace(LANDING_END, LANDING_END + links));
+          for (const entry of entries) {
+            const code = await read(entry);
+            const demo = code.match(/import\(["'`]\.\/(homeDemo\.[\w-]+\.js)["'`]\)/);
+            if (!demo) continue;
+            const url = entry.slice(0, entry.lastIndexOf('/') + 1) + demo[1];
+            const link = `<link rel="modulepreload" media="(min-width: 960px)" href="${url}">`;
+            html = html.replace(LANDING_END, LANDING_END + link);
+          }
+          await writeFile(file, html);
         }
       }
     }

@@ -16,21 +16,19 @@ import { defaultLang, type Lang } from "@/i18n/locales";
 export const ui = {
   en: {
     meta: {
-      title: "subvid.app — Subtitles for any video",
+      title: "Free AI Subtitle Generator for Video and Audio | subvid.app",
       description:
-        "Generate and edit subtitles with AI right in your browser. No uploads, no servers.",
+        "Generate, edit and translate subtitles for free in your browser. Download an SRT file or a video with captions. Your files stay on your device.",
       siteName: "subvid.app",
       ogTitle: "subvid.app — AI subtitles for any video",
       ogDescription:
-        "Generate, edit, translate and export subtitles locally in your browser with AI. Private by design: no uploads, no servers.",
-      keywords:
-        "AI subtitles, automatic subtitles, video subtitles, subtitle generator, SRT editor, browser transcription, Whisper, WebGPU",
+        "Turn speech into subtitles for free. Edit the timing, translate the text and export an SRT or captioned video in your browser.",
       locale: "en_US",
-      imageAlt: "subvid.app interface for generating subtitles in the browser",
+      imageAlt: "subvid.app — Subtitles for any video. No uploads. Free.",
     },
     hero: {
       title: "Subtitles for any\u00A0video",
-      sub: "Generate, edit and translate subtitles with AI. Everything runs in your browser: nothing is uploaded to any server.",
+      sub: "Generate, edit and translate subtitles for free with AI. Your files stay in your browser.",
       dropLabel: "Drop your video or audio here",
       dropButton: "Choose file",
       dropHint: "MP4, MOV, WebM, MKV, MP3, WAV or OGG",
@@ -39,25 +37,28 @@ export const ui = {
       samples: ["How big is space?", "Greetings from the ISS", "Life in orbit"],
       steps: [
         {
-          title: "Upload",
-          text: "A video or audio file. It never leaves your device.",
+          title: "Choose a file",
+          text: "Open a video or audio file on your device.",
         },
         {
           title: "Generate",
-          text: "Pick the languages and let the AI transcribe.",
+          text: "Choose your languages. Whisper transcribes the audio.",
         },
         {
           title: "Edit and export",
-          text: "Fix the text and download an .srt or the subtitled video.",
+          text: "Adjust text and timing. Save an SRT file or a captioned video.",
         },
       ],
-      loadError: "Couldn’t load the editor. Check your connection and try again.",
+      loadError:
+        "Couldn’t load the editor. Check your connection and try again.",
       dropUnsupportedLabel: "File not supported",
       dropUnsupportedHint:
         "Use a video file (MP4, MOV, WebM, MKV) or audio file (MP3, WAV, OGG).",
     },
     demo: {
       aria: "Demo: an interview is transcribed, translated into Spanish and exported as subtitles.",
+      pause: "Pause demo",
+      resume: "Resume demo",
       file: "interview.mp4",
       srt: "interview.srt",
       source: "EN",
@@ -80,6 +81,23 @@ export const ui = {
           text: "in your browser. Nothing uploaded.",
           translation: "en tu navegador. Sin subir nada.",
         },
+      ],
+    },
+    help: {
+      title: "Frequently asked questions",
+      items: [
+        [
+          "Where does my video go?",
+          "It stays on your device. Your browser downloads Whisper the first time you open a file and can reuse it on later visits. Transcription and translation run locally.",
+        ],
+        [
+          "How do I translate subtitles?",
+          "Select the language you want under Subtitle language. To see the original and the translation together, leave Audio language on automatic detection and enable both tracks.",
+        ],
+        [
+          "Should I download an SRT or a video?",
+          "An SRT stores the words and their timing. Use it for audio or for captions viewers can turn off. Export a video to keep the subtitles and styling visible in every player.",
+        ],
       ],
     },
     footer: {
@@ -235,7 +253,8 @@ export const ui = {
         decodingAudio: "Step 3/5 \u00B7 Decoding audio\u2026",
         preparing: "Preparing\u2026",
         loadingSpeech: "Step 4/5 \u00B7 Loading speech model\u2026",
-        downloadingSpeech: "Step 4/5 \u00B7 Downloading speech model\u2026 {meta}",
+        downloadingSpeech:
+          "Step 4/5 \u00B7 Downloading speech model\u2026 {meta}",
         transcribing: "Step 4/5 \u00B7 Transcribing\u2026",
         buildingLines: "Step 5/5 \u00B7 Building subtitle lines\u2026",
         downloadingTranslation:
@@ -247,6 +266,8 @@ export const ui = {
           "Chrome translation is taking too long. Loading the local translation model\u2026",
       },
       noSpeech: "No speech detected in the video.",
+      speechLoadError:
+        "Couldn’t load Whisper. Check your connection and try generating subtitles again.",
       genError: "Error during generation.",
       ready: "Ready \u00B7 {n} lines \u00B7 {count} language(s).",
       videoLoaded: "Video loaded.",
@@ -256,9 +277,12 @@ export const ui = {
       segCount: "{n} lines",
       transcript: {
         add: "Add subtitle",
-        addHint: "Enter adds a subtitle at the playhead. Shift+Enter splits the transcription at the cursor.",
-        insideCut: "This part of the video is cut. Move the playhead outside the cut.",
-        tooShort: "There isn’t enough time here. Each subtitle needs at least 0.3 seconds.",
+        addHint:
+          "Enter adds a subtitle at the playhead. Shift+Enter splits the transcription at the cursor.",
+        insideCut:
+          "This part of the video is cut. Move the playhead outside the cut.",
+        tooShort:
+          "There isn’t enough time here. Each subtitle needs at least 0.3 seconds.",
         locked: "Unlock this track to add a subtitle.",
         hint: "Edit or delete text without changing the video. Turn on word editing to cut it.",
         wordEdit: "Word editing: deleting words cuts them from the video",
@@ -345,49 +369,54 @@ export const ui = {
 
   es: {
     meta: {
-      title: "subvid.app — Subtítulos para cualquier vídeo",
+      title: "Generador de subtítulos gratis con IA | subvid.app",
       description:
-        "Genera y edita subtítulos con IA directamente en tu navegador. Sin subidas, sin servidores.",
+        "Genera, edita y traduce subtítulos gratis en tu navegador. Descarga el archivo SRT o el vídeo subtitulado. Tu vídeo o audio se queda en tu dispositivo.",
       siteName: "subvid.app",
       ogTitle: "subvid.app — Subtítulos con IA para cualquier vídeo",
       ogDescription:
-        "Genera, edita, traduce y exporta subtítulos en tu navegador con IA. Privado por diseño: sin subidas, sin servidores.",
-      keywords:
-        "subtítulos IA, subtítulos automáticos, subtítulos para vídeo, generador de subtítulos, editor SRT, transcripción en navegador, Whisper, WebGPU",
+        "Convierte voz en subtítulos gratis. Ajusta los tiempos, traduce el texto y descarga un SRT o el vídeo subtitulado desde tu navegador.",
       locale: "es_ES",
       imageAlt:
-        "Interfaz de subvid.app para generar subtítulos en el navegador",
+        "subvid.app — Subtítulos gratis para cualquier vídeo sin subir archivos.",
     },
     hero: {
       title: "Subtítulos para cualquier\u00A0vídeo",
-      sub: "Genera, edita y traduce subtítulos con IA. Todo ocurre en tu navegador: no se sube nada a ningún servidor.",
+      sub: "Genera, edita y traduce subtítulos gratis con IA. Tus archivos se quedan en tu navegador.",
       dropLabel: "Suelta aquí tu vídeo o audio",
       dropButton: "Elegir archivo",
       dropHint: "MP4, MOV, WebM, MKV, MP3, WAV u OGG",
       samplesLabel: "O pruébalo con un ejemplo",
       samplesCredit: "Clips: NASA",
-      samples: ["El tamaño del espacio", "Saludos desde la ISS", "La vida en órbita"],
+      samples: [
+        "El tamaño del espacio",
+        "Saludos desde la ISS",
+        "La vida en órbita",
+      ],
       steps: [
         {
-          title: "Sube",
-          text: "Un vídeo o un audio. Nunca sale de tu dispositivo.",
+          title: "Elige un archivo",
+          text: "Abre un vídeo o un audio de tu dispositivo.",
         },
         {
           title: "Genera",
-          text: "Elige los idiomas y deja que la IA transcriba.",
+          text: "Elige los idiomas. Whisper transcribe el audio.",
         },
         {
           title: "Edita y exporta",
-          text: "Corrige el texto y descarga un .srt o el vídeo subtitulado.",
+          text: "Ajusta el texto y los tiempos. Descarga un SRT o el vídeo subtitulado.",
         },
       ],
-      loadError: "No se pudo cargar el editor. Comprueba tu conexión e inténtalo de nuevo.",
+      loadError:
+        "No se pudo cargar el editor. Comprueba tu conexión e inténtalo de nuevo.",
       dropUnsupportedLabel: "Archivo no compatible",
       dropUnsupportedHint:
         "Usa un archivo de vídeo (MP4, MOV, WebM, MKV) o de audio (MP3, WAV, OGG).",
     },
     demo: {
       aria: "Demo: una entrevista se transcribe, se traduce al inglés y se exporta como subtítulos.",
+      pause: "Pausar demostración",
+      resume: "Reanudar demostración",
       file: "entrevista.mp4",
       srt: "entrevista.srt",
       source: "ES",
@@ -410,6 +439,23 @@ export const ui = {
           text: "en tu navegador. Sin subir nada.",
           translation: "in your browser. Nothing uploaded.",
         },
+      ],
+    },
+    help: {
+      title: "Preguntas frecuentes",
+      items: [
+        [
+          "¿Dónde se procesa mi vídeo?",
+          "En tu dispositivo. La primera vez que abres un archivo, el navegador descarga Whisper y puede guardarlo para futuras visitas. Tanto la transcripción como la traducción se hacen en local.",
+        ],
+        [
+          "¿Cómo traduzco los subtítulos?",
+          "Elige el idioma de destino en «Idioma de los subtítulos». Para ver el original y la traducción a la vez, deja el idioma del audio en detección automática y activa las dos pistas.",
+        ],
+        [
+          "¿Descargo el SRT o el vídeo?",
+          "El SRT guarda el texto y los tiempos. Úsalo para un audio o si quieres que el público pueda desactivar los subtítulos. Exporta el vídeo para que los subtítulos y su estilo se vean siempre.",
+        ],
       ],
     },
     footer: {
@@ -566,7 +612,8 @@ export const ui = {
         decodingAudio: "Paso 3/5 \u00B7 Decodificando el audio\u2026",
         preparing: "Preparando\u2026",
         loadingSpeech: "Paso 4/5 \u00B7 Cargando el modelo de voz\u2026",
-        downloadingSpeech: "Paso 4/5 \u00B7 Descargando el modelo de voz\u2026 {meta}",
+        downloadingSpeech:
+          "Paso 4/5 \u00B7 Descargando el modelo de voz\u2026 {meta}",
         transcribing: "Paso 4/5 \u00B7 Transcribiendo\u2026",
         buildingLines: "Paso 5/5 \u00B7 Creando las líneas de subtítulos\u2026",
         downloadingTranslation:
@@ -578,6 +625,8 @@ export const ui = {
           "La traducción de Chrome está tardando demasiado. Cargando el modelo local de traducción\u2026",
       },
       noSpeech: "No se detectó voz en el vídeo.",
+      speechLoadError:
+        "No se pudo cargar Whisper. Comprueba tu conexión y vuelve a generar los subtítulos.",
       genError: "Error durante la generación.",
       ready: "Listo \u00B7 {n} líneas \u00B7 {count} idioma(s).",
       videoLoaded: "Vídeo cargado.",
@@ -587,13 +636,17 @@ export const ui = {
       segCount: "{n} líneas",
       transcript: {
         add: "Añadir subtítulo",
-        addHint: "Enter añade un subtítulo en la posición del vídeo. Mayús+Enter divide la transcripción en el cursor.",
-        insideCut: "Esta parte del vídeo está recortada. Mueve el cabezal fuera del corte.",
-        tooShort: "Aquí falta espacio. Cada subtítulo necesita al menos 0,3 segundos.",
+        addHint:
+          "Enter añade un subtítulo en la posición del vídeo. Mayús+Enter divide la transcripción en el cursor.",
+        insideCut:
+          "Esta parte del vídeo está recortada. Mueve el cabezal fuera del corte.",
+        tooShort:
+          "Aquí falta espacio. Cada subtítulo necesita al menos 0,3 segundos.",
         locked: "Desbloquea esta pista para añadir un subtítulo.",
         hint: "Edita o borra texto sin cambiar el vídeo. Activa la edición por palabras para recortarlo.",
         wordEdit: "Edición por palabras: borrar palabras las corta del vídeo",
-        wordEditHint: "Edición por palabras activa \u00B7 borrar palabras corta el vídeo.",
+        wordEditHint:
+          "Edición por palabras activa \u00B7 borrar palabras corta el vídeo.",
         cutSummary: "{time} s cortados del vídeo",
         cutOnSource: "Corta el vídeo desde la transcripción en {lang} \u2192",
         restore: "Cortado del vídeo \u00B7 clic para restaurar",

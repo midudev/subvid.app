@@ -1,9 +1,27 @@
+import type { AppUi } from "@/scripts/ui.ts"
+
 type DownloadsControllerOptions = {
-  ui: any
+  ui: AppUi
   tt: (path: string, vars?: Record<string, unknown>) => string
   prettifyBytes: (bytes: number) => string
   hasBuiltInTranslationSupport: () => boolean
 }
+
+type Transfer = { loaded: number; total: number }
+type Download = Transfer & {
+  label: string
+  state: string
+  progress: number
+  speed: number
+  pendingNote?: string
+  readyNote?: string
+  files?: Map<string, Transfer>
+  _lastTime?: number
+  _lastLoaded?: number
+  _loadedBase?: number
+  _totalBase?: number
+}
+export type Downloads = Record<string, Download>
 
 const RING_C = 2 * Math.PI * 15.5
 
@@ -13,7 +31,7 @@ export function createDownloadsController({
   prettifyBytes,
   hasBuiltInTranslationSupport,
 }: DownloadsControllerOptions) {
-  const downloads: any = {
+  const downloads: Downloads = {
     ffmpeg: {
       label: tt("downloads.ffmpeg"),
       state: "pending",
@@ -52,7 +70,7 @@ export function createDownloadsController({
   let clearConfirmTimer = 0
   let cachedModelsBytes = 0
 
-  function trackSpeed(item: any, loaded: number) {
+  function trackSpeed(item: Download, loaded: number) {
     const now = performance.now()
     if (item._lastTime == null) {
       item._lastTime = now
@@ -61,7 +79,7 @@ export function createDownloadsController({
     }
     const dt = (now - item._lastTime) / 1000
     if (dt >= 0.35) {
-      const inst = Math.max(0, (loaded - item._lastLoaded) / dt)
+      const inst = Math.max(0, (loaded - (item._lastLoaded ?? 0)) / dt)
       item.speed = item.speed ? item.speed * 0.55 + inst * 0.45 : inst
       item._lastTime = now
       item._lastLoaded = loaded
@@ -70,6 +88,12 @@ export function createDownloadsController({
 
   function updateDownloadStatus(key: string, state: string) {
     const item = downloads[key]
+    if (state === "downloading") {
+      // A retry can report the same filenames as the previous load.
+      item.files = undefined
+      item.loaded = item.total = item.progress = item.speed = 0
+      item._lastTime = item._loadedBase = item._totalBase = undefined
+    }
     item.state = state
     if (state === "ready") {
       item.progress = 100
@@ -82,36 +106,30 @@ export function createDownloadsController({
   }
 
   function makeTransformersTracker(key: string) {
-    const files = new Map()
-    return (e: any) => {
+    return (event: unknown) => {
+      if (!event || typeof event !== "object") return
+      const { status, file, loaded, total } = event as Record<string, unknown>
+      if (status !== "progress" && status !== "download" && status !== "initiate") return
       const item = downloads[key]
+      if (item.state !== "downloading") return
       if (
-        e?.status === "progress" ||
-        e?.status === "download" ||
-        e?.status === "initiate"
-      ) {
-        if (
-          typeof e.loaded === "number" &&
-          typeof e.total === "number" &&
-          e.total > 0
-        ) {
-          files.set(e.file, { loaded: e.loaded, total: e.total })
-        }
-        let loaded = 0
-        let total = 0
-        files.forEach((f: any) => {
-          loaded += f.loaded
-          total += f.total
-        })
-        item.loaded = loaded
-        item.total = total
-        item.progress = total
-          ? Math.min(100, (loaded / total) * 100)
-          : item.progress
-        item.state = "downloading"
-        trackSpeed(item, loaded)
-        renderDownloads()
-      }
+        typeof file !== "string" ||
+        typeof loaded !== "number" ||
+        typeof total !== "number" ||
+        total <= 0
+      )
+        return
+
+      // Each chunk updates a single file. Keep running totals instead of
+      // summing every model shard on every network event.
+      const files = (item.files ??= new Map<string, Transfer>())
+      const previous = files.get(file)
+      item.loaded += loaded - (previous?.loaded ?? 0)
+      item.total += total - (previous?.total ?? 0)
+      files.set(file, { loaded, total })
+      item.progress = Math.min(100, (item.loaded / item.total) * 100)
+      trackSpeed(item, item.loaded)
+      renderDownloads()
     }
   }
 
@@ -222,9 +240,9 @@ export function createDownloadsController({
   }
 
   function renderDownloadsList() {
-    Object.entries(downloads).forEach(([key, item]: [string, any]) => {
+    Object.entries(downloads).forEach(([key, item]) => {
       const refs = ensureDownloadRow(key, item.label)
-      const pct = item.state === "ready" ? 100 : Math.round(item.progress)
+      const pct = item.state === "ready" ? 100 : Math.min(99, Math.round(item.progress))
       const sizeInfo =
         item.state === "ready" && item.total
           ? prettifyBytes(item.total)
@@ -232,9 +250,7 @@ export function createDownloadsController({
             ? `${prettifyBytes(item.loaded)} / ${prettifyBytes(item.total)}`
             : ""
       const speedInfo =
-        item.state === "downloading" && item.speed > 0
-          ? `${prettifyBytes(item.speed)}/s`
-          : ""
+        item.state === "downloading" && item.speed > 0 ? `${prettifyBytes(item.speed)}/s` : ""
       const meta = [speedInfo, sizeInfo].filter(Boolean).join(" · ")
       const showTrack = item.state === "downloading"
       const footText =
@@ -280,30 +296,19 @@ export function createDownloadsController({
     // The detailed list is only visible while the panel is open.
     if (!ui.downloadsPanel.hidden) renderDownloadsList()
 
-    const tracked = Object.values(downloads).filter(
-      (i: any) => i.state !== "pending",
-    )
+    const tracked = Object.values(downloads).filter((i) => i.state !== "pending")
     const overall = tracked.length
-      ? tracked.reduce(
-          (acc: number, i: any) =>
-            acc + (i.state === "ready" ? 100 : i.progress),
-          0,
-        ) / tracked.length
+      ? tracked.reduce((acc, i) => acc + (i.state === "ready" ? 100 : i.progress), 0) /
+        tracked.length
       : 0
-    const allReady =
-      tracked.length > 0 && tracked.every((i: any) => i.state === "ready")
-    const hasError = Object.values(downloads).some(
-      (i: any) => i.state === "error",
-    )
-    const liveCount = Object.values(downloads).filter(
-      (i: any) => i.state === "downloading",
-    ).length
+    const allReady = tracked.length > 0 && tracked.every((i) => i.state === "ready")
+    const hasError = tracked.some((i) => i.state === "error")
+    const liveCount = tracked.filter((i) => i.state === "downloading").length
 
+    const percent = allReady ? 100 : Math.min(99, Math.round(overall))
     ui.downloadsRing.style.strokeDasharray = String(RING_C)
-    ui.downloadsRing.style.strokeDashoffset = String(
-      RING_C * (1 - overall / 100),
-    )
-    ui.downloadsPct.textContent = `${Math.round(overall)}%`
+    ui.downloadsRing.style.strokeDashoffset = String(RING_C * (1 - overall / 100))
+    ui.downloadsPct.textContent = `${percent}%`
 
     ui.downloadsOverall.style.transform = `scaleX(${overall / 100})`
     ui.downloadsPanel.classList.toggle("is-ready", allReady)
@@ -325,17 +330,13 @@ export function createDownloadsController({
       : hasError
         ? tt("downloads.downloadFailed")
         : liveCount && overall < 100
-          ? `${tt("downloads.downloadInProgress")} · ${Math.round(overall)}%`
+          ? `${tt("downloads.downloadInProgress")} · ${percent}%`
           : tt("downloads.preparingModels")
     if (tracked.length) {
-      ui.downloadsLabel.textContent = labelText
+      if (ui.downloadsLabel.textContent !== labelText) ui.downloadsLabel.textContent = labelText
       ui.statusDock.classList.remove("is-idle")
     }
-    ui.downloadsLabel.dataset.state = allReady
-      ? "ready"
-      : hasError
-        ? "error"
-        : "busy"
+    ui.downloadsLabel.dataset.state = allReady ? "ready" : hasError ? "error" : "busy"
   }
 
   function clearModelsLabel() {
@@ -410,9 +411,7 @@ export function createDownloadsController({
         const keys = await caches.keys()
         const targets = keys.filter((k) => /transformers/i.test(k))
         await Promise.all(
-          (targets.length ? targets : ["transformers-cache"]).map((k) =>
-            caches.delete(k),
-          ),
+          (targets.length ? targets : ["transformers-cache"]).map((k) => caches.delete(k)),
         )
         deleted = true
       }
@@ -424,7 +423,7 @@ export function createDownloadsController({
     cachedModelsBytes = 0
     btn.textContent = clearModelsLabel()
     btn.disabled = true
-    if (deleted && !Object.values(downloads).some((item: any) => item.state !== "pending")) {
+    if (deleted && !Object.values(downloads).some((item) => item.state !== "pending")) {
       ui.downloadsLabel.textContent = ""
     }
     if (ui.clearModelsNote) {

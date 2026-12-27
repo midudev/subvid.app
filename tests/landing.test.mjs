@@ -42,3 +42,58 @@ test("the landing pages defer localized controls and serve responsive posters", 
   }
   assert.equal(translations.size, 2)
 })
+
+
+test("localized metadata matches each page and its sitemap entry", { skip }, () => {
+  const read = (file) => readFileSync(new URL(file, assets), "utf8")
+  const urls = { en: "https://subvid.app/", es: "https://subvid.app/es/" }
+  const sitemap = read("sitemap-0.xml")
+  assert.ok(read("robots.txt").includes(`Sitemap: ${urls.en}sitemap-index.xml`))
+  assert.ok(read("sitemap-index.xml").includes(`<loc>${urls.en}sitemap-0.xml</loc>`))
+  const titles = new Set()
+  const descriptions = new Set()
+  for (const [lang, url] of Object.entries(urls)) {
+    const html = read(lang === "en" ? "index.html" : "es/index.html")
+    assert.ok(html.includes(`<html lang="${lang}">`))
+    assert.ok(html.includes(`<link rel="canonical" href="${url}">`))
+    assert.ok(html.includes(`<meta property="og:url" content="${url}">`))
+    assert.ok(html.includes(`hreflang="x-default" href="${urls.en}"`))
+    assert.doesNotMatch(html, /noindex/)
+    assert.equal(html.match(/<h1\b/g)?.length, 1)
+    assert.match(html, /<details[^>]*><summary>[^<]+<\/summary><dl><dt>/)
+    const entry = sitemap.split("<url>")
+      .find((item) => item.startsWith(`<loc>${url}</loc>`))?.split("</url>")[0]
+    for (const [code, href] of Object.entries(urls)) {
+      const alternate = `rel="alternate" hreflang="${code}" href="${href}"`
+      assert.ok(html.includes(alternate))
+      assert.ok(entry?.includes(alternate))
+    }
+    const schema = JSON.parse(html.match(/<script type="application\/ld\+json">(.+?)<\/script>/)[1])
+    assert.equal(schema.url, url)
+    assert.equal(schema.inLanguage, lang)
+    assert.equal(schema.isAccessibleForFree, true)
+    assert.equal(schema.offers.price, "0")
+    assert.ok(html.includes(`<meta name="description" content="${schema.description}">`))
+    titles.add(html.match(/<title>(.+?)<\/title>/)[1])
+    descriptions.add(schema.description)
+  }
+  assert.equal(titles.size, 2)
+  assert.equal(descriptions.size, 2)
+})
+
+test("only wide screens preload the demo and the upload button is native", { skip }, () => {
+  for (const file of ["index.html", "es/index.html"]) {
+    const html = readFileSync(new URL(file, assets), "utf8")
+    assert.match(html, /<button [^>]*id="dropzone"/)
+    assert.match(html, /<button [^>]*class="demo-toggle"/)
+    const hints = [...html.matchAll(/<link rel="(?:modulepreload|preload)"[^>]*>/g)]
+      .map(([tag]) => tag)
+      .filter((tag) => /\/(homeDemo|interview)\./.test(tag))
+    assert.equal(hints.length, 2)
+    for (const tag of hints) {
+      assert.match(tag, /media="\(min-width: 960px\)"/)
+      assert.ok(existsSync(new URL(tag.match(/href="\/(.*?)"/)[1], assets)))
+    }
+    assert.doesNotMatch(html, /<script [^>]*src="[^"]*(?:homeDemo|dither|session|editor|transcriber)/)
+  }
+})

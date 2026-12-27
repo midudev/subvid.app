@@ -35,10 +35,8 @@ export function wireUploadStage(loadSession: () => Promise<AppSession>) {
   let dragDepth = 0;
   let unsupportedTimer: number | undefined;
   const dropzoneCopy = {
-    defaultLabel:
-      ui.dropzone.dataset.defaultLabel || ui.dropzoneLabel.textContent || "",
-    defaultHint:
-      ui.dropzone.dataset.defaultHint || ui.dropzoneHint.textContent || "",
+    defaultLabel: ui.dropzoneLabel.textContent,
+    defaultHint: ui.dropzoneHint.textContent,
     unsupportedLabel:
       ui.dropzone.dataset.unsupportedLabel ||
       ui.dropzoneLabel.textContent ||
@@ -210,12 +208,6 @@ export function wireUploadStage(loadSession: () => Promise<AppSession>) {
   ui.dropzone.addEventListener("pointerdown", warm);
   ui.dropzone.addEventListener("focus", warm);
   ui.dropzone.addEventListener("click", () => ui.input.click());
-  ui.dropzone.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" || event.key === " ") {
-      event.preventDefault();
-      ui.input.click();
-    }
-  });
   ui.input.addEventListener("change", () => {
     const file = ui.input.files?.[0];
     ui.input.value = "";

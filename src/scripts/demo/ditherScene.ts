@@ -2,7 +2,8 @@
 // OffscreenCanvas, so sampling and dithering every frame doesn't cost the main
 // thread anything. Browsers without OffscreenCanvas (or a worker that fails to
 // start) get the same renderer on the main thread.
-import { createDitherRenderer, type SceneState } from "@/scripts/demo/ditherRenderer.ts"
+import DitherWorker from "./ditherScene.worker.ts?worker&inline"
+import type { createDitherRenderer, SceneState } from "@/scripts/demo/ditherRenderer.ts"
 
 export type { SceneState }
 export const FRAME = { rest: 0, talk: 1, blink: 2 } as const
@@ -11,7 +12,7 @@ type Renderer = ReturnType<typeof createDitherRenderer>
 
 export function createDitherScene(
   canvas: HTMLCanvasElement,
-  spriteUrl: string,
+  source: HTMLImageElement,
   onLoad: () => void,
 ) {
   let size: [number, number] | null = null
@@ -23,7 +24,8 @@ export function createDitherScene(
   let workerFailed = false
 
   // Main-thread fallback: replays whatever the scene has been told so far.
-  function renderOnMainThread(target: HTMLCanvasElement) {
+  async function renderOnMainThread(target: HTMLCanvasElement) {
+    const { createDitherRenderer } = await import("./ditherRenderer.ts")
     renderer = createDitherRenderer(target, document.createElement("canvas"))
     if (size) renderer.resize(...size)
     if (sprite) renderer.setSprite(sprite, sprite.naturalWidth, sprite.naturalHeight)
@@ -73,9 +75,7 @@ export function createDitherScene(
 
   function startWorker() {
     try {
-      const next = new Worker(new URL("./ditherScene.worker.ts", import.meta.url), {
-        type: "module",
-      })
+      const next = new DitherWorker()
       worker = next
       next.onerror = abandonWorker
       const offscreen = canvas.transferControlToOffscreen()
@@ -95,9 +95,6 @@ export function createDitherScene(
   if (canUseWorker) startWorker()
   else renderOnMainThread(canvas)
 
-  const source = new Image()
-  source.decoding = "async"
-  source.src = spriteUrl
   source
     .decode()
     .then(() => {

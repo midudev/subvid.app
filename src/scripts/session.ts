@@ -222,7 +222,7 @@ export function createAppSession(messages: Record<string, unknown>) {
       .filter((track) => track.segments.length);
   }
 
-  function currentVideoSegments(): any[] {
+  function currentVideoSegments(): VisibleTrack[] {
     const tracks = visibleTracks().filter((track) => !track.hidden);
     return tracks.length ? tracks : [];
   }
@@ -380,7 +380,8 @@ export function createAppSession(messages: Record<string, unknown>) {
 
   ui.configBackBtn.addEventListener("click", resetFlow);
   function toggleDownloads() {
-    const opening = ui.downloadsPanel.hidden;
+    const opening = Boolean(ui.downloadsPanel.hidden);
+    ui.downloadsToggle.setAttribute("aria-expanded", String(opening));
     ui.downloadsPanel.hidden = !opening;
     // The panel header already shows the status, so drop the dock label while open.
     ui.statusDock?.classList.toggle("panel-open", opening);

@@ -1,3 +1,4 @@
+import type { Downloads } from "@/scripts/downloads.ts"
 import { prettifyBytes } from "@/scripts/file.ts"
 import { langName } from "@/scripts/i18n.ts"
 import { ASR_MODEL, LANGS } from "@/scripts/languages.ts"
@@ -50,7 +51,7 @@ export type TranscriptPreview = { text: string; lang: string }
 type ConfigStageOptions = {
   ui: AppUi
   tt: (path: string, vars?: Record<string, unknown>) => string
-  downloads: any
+  downloads: Downloads
   fetchWithProgress: (
     url: string,
     key: string,
@@ -243,10 +244,15 @@ export function createConfigStageController({
     if (!asrReadyPromise) {
       asrReadyPromise = (async () => {
         updateDownloadStatus("asr", "downloading")
-        await transformersClient.call("ensure-asr", {
-          model: ASR_MODEL,
-          webgpu: hasWebGPU,
-        })
+        try {
+          await transformersClient.call("ensure-asr", {
+            model: ASR_MODEL,
+            webgpu: hasWebGPU,
+          })
+        } catch (cause) {
+          updateDownloadStatus("asr", "error")
+          throw new Error(tt("speechLoadError"), { cause })
+        }
         asrReady = true
         updateDownloadStatus("asr", "ready")
       })().finally(() => {
@@ -289,12 +295,17 @@ export function createConfigStageController({
     const cached = asrReady
     const recognizerReady = ensureRecognizer()
     recognizerReady.catch(() => {}) // Extraction may fail before we await it.
+    const reusedAudio = configAudio !== null
     const audio = configAudio ?? (await extractJobAudio(job))
     if (!isCurrentJob(job)) throw new Error("File changed")
+    // Retain the same buffer for a retry if model loading fails. Ownership
+    // passes to the worker below, or resetTranscriptionCache releases it.
+    configAudio = audio
     const audioSeconds = audio.length / 16000
     logGeneration("audio:ready", {
       audioSeconds: Math.round(audioSeconds),
       samples: audio.length,
+      reusedAudio,
       elapsedMs: Math.round(performance.now() - recognizerStartedAt),
     })
 
@@ -493,7 +504,10 @@ export function createConfigStageController({
         if (!isCurrentJob(job)) return
         console.warn("[generate] early transcription failed", error)
         if (!canUpdateJobProgress(job)) return
-        setStatus(tt("videoLoaded"), "ok")
+        if (downloads.asr.state === "error") {
+          ui.configError.textContent = tt("speechLoadError")
+          ui.configError.hidden = false
+        }
         setProgress(0)
         ui.configProgress.hidden = true
       })
@@ -653,7 +667,7 @@ export function createConfigStageController({
         segments: baseSegments.length,
         tracks: targets.length,
       })
-    } catch (error: any) {
+    } catch (error) {
       if (!isCurrentJob(job)) return
       stopProgressCreep()
       console.error(error)
@@ -661,7 +675,7 @@ export function createConfigStageController({
         elapsedMs: Math.round(performance.now() - generationStartedAt),
         error,
       })
-      const message = error?.message || tt("genError")
+      const message = error instanceof Error && error.message ? error.message : tt("genError")
       setStatus(message, "error")
       setProgress(0)
       ui.configError.textContent = message

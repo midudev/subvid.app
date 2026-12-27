@@ -31,6 +31,9 @@ export function createAudioService(options: AudioServiceOptions) {
     try {
       ffmpeg = await ffmpegLoading
       return ffmpeg
+    } catch (error) {
+      options.updateDownloadStatus("ffmpeg", "error")
+      throw error
     } finally {
       ffmpegLoading = null
     }

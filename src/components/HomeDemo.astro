@@ -1,4 +1,6 @@
 ---
+import Pause from "@/assets/svg/pause.svg"
+import Play from "@/assets/svg/play.svg"
 import { useTranslations } from "@/i18n/ui"
 import { DEMO_CUES, DEMO_DURATION } from "@/scripts/demo/timing"
 
@@ -30,8 +32,8 @@ const WAVE_H = 100
 const WAVE_W = BARS * BAR_STEP - (BAR_STEP - BAR_WIDTH)
 const wavePath = bars
   .map((height, index) => {
-    const h = Math.max(7, Number((height * WAVE_H).toFixed(1)))
-    const y = Number(((WAVE_H - h) / 2).toFixed(1))
+    const h = Math.max(7, Math.round(height * WAVE_H))
+    const y = (WAVE_H - h) / 2
     const x = index * BAR_STEP
     return `M${x} ${y}h${BAR_WIDTH}v${h}h-${BAR_WIDTH}Z`
   })
@@ -42,7 +44,6 @@ const wavePath = bars
   class="demo"
   data-demo
   data-phase="reveal"
-  role="img"
   aria-label={demo.aria}
   data-reading={demo.reading}
   data-transcribing={demo.transcribing}
@@ -50,10 +51,14 @@ const wavePath = bars
   data-playing={demo.playing}
   data-exported={demo.exported}
 >
-  <div class="demo-screen">
+  <div class="demo-screen" data-nosnippet>
+    <button type="button" class="demo-toggle" hidden
+      aria-label={demo.pause} data-pause={demo.pause} data-resume={demo.resume}>
+      <Pause /><Play />
+    </button>
     <canvas class="demo-canvas"></canvas>
     <span class="demo-file">{demo.file}</span>
-    <div class="demo-captions">
+    <div class="demo-captions" aria-hidden="true">
       {
         cues.map((cue) => (
           <p class="demo-cue">
@@ -72,7 +77,7 @@ const wavePath = bars
     </div>
   </div>
 
-  <div class="demo-timeline">
+  <div class="demo-timeline" data-nosnippet aria-hidden="true">
     <span class="demo-lang demo-lang--src">{demo.source}</span>
     <div class="demo-row demo-row--src">
       {
@@ -114,26 +119,8 @@ const wavePath = bars
     <div class="demo-lane"><span class="demo-playhead"></span></div>
   </div>
 
-  <figcaption class="demo-status">
-    <span class="demo-status-text"><span class="demo-status-sizer">{demo.reading}</span><span class="demo-status-value">{demo.reading}</span></span>
+  <figcaption class="demo-status" aria-hidden="true">
+    <span class="demo-status-text" data-nosnippet><span class="demo-status-sizer">{demo.reading}</span><span class="demo-status-value">{demo.reading}</span></span>
     <span class="demo-time"><span class="demo-time-value">00:00:00,000</span></span>
   </figcaption>
 </figure>
-
-<script>
-  import { initHomeDemo } from "@/scripts/demo/homeDemo.ts"
-
-  const root = document.querySelector<HTMLElement>("[data-demo]")
-  if (root) {
-    // In the single-column layout the demo can be entirely below the fold.
-    if (matchMedia("(min-width: 960px)").matches) initHomeDemo(root)
-    else {
-      const observer = new IntersectionObserver(([entry]) => {
-        if (!entry.isIntersecting) return
-        observer.disconnect()
-        initHomeDemo(root)
-      }, { rootMargin: "48px" })
-      observer.observe(root)
-    }
-  }
-</script>

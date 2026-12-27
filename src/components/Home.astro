@@ -8,7 +8,11 @@ import ExportModal from "@/components/ExportModal.astro"
 import LogoIcon from "@/assets/svg/logo.svg"
 import { clientStrings, defaultLang, toLang } from "@/i18n/ui"
 import "@/styles/app.css"
-import demoSpriteUrl from "@/assets/demo/interview.webp?url"
+import { getImage } from "astro:assets"
+import interview from "@/assets/demo/interview.webp"
+
+// Three stacked 16:9 frames. The largest canvas is 334 cells wide, with up to 8% zoom.
+const sprite = await getImage({ src: interview, width: 368, format: "avif", quality: 60 })
 
 const i18n = clientStrings(Astro.currentLocale)
 const lang = toLang(Astro.currentLocale)
@@ -23,7 +27,7 @@ const homePath = lang === defaultLang ? "/" : `/${lang}/`
 <main class="app" id="app">
   <UploadStage />
   <span id="landing-end" hidden></span>
-  <link rel="preload" as="image" media="(min-width: 960px)" type="image/webp" href={demoSpriteUrl} />
+  <link rel="preload" as="image" media="(min-width: 960px)" type="image/avif" href={sprite.src} id="demo-sprite" />
   {/* The build moves this inert template to a fingerprinted asset. In
       development the same markup is already in template.content. */}
   <template id="session-ui">
