@@ -8,7 +8,7 @@ const assets = [
   new URL("../.cloudflare/output/v1/workers/default/assets/", import.meta.url),
   new URL("../dist/client/", import.meta.url),
 ].find((dir) => existsSync(new URL("index.html", dir)))
-const skip = !assets && "Run pnpm build to check the generated pages"
+const skip = !assets && "Run `bun run build` to check the generated pages"
 
 test("the landing pages defer localized controls and serve responsive posters", { skip }, () => {
   const translations = new Set()

@@ -1,6 +1,6 @@
 {
   "name": "subvid.app",
-  "packageManager": "pnpm@11.28.2",
+  "packageManager": "bun@1.5.0",
   "type": "module",
   "version": "0.0.1",
   "license": "PolyForm-Noncommercial-1.0.0",
@@ -30,5 +30,11 @@
   "devDependencies": {
     "@cloudflare/vite-plugin": "^2.0.3",
     "cf": "^1.4.0"
+  },
+  "trustedDependencies": ["esbuild", "onnxruntime-node", "protobufjs", "sharp", "workerd"],
+  "overrides": {
+    "css-what@>=6 <8.1.0": "8.1.0",
+    "semver@>=7 <7.8.6": "7.8.6",
+    "domutils@3": "4.1.2"
   }
 }

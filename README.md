@@ -73,10 +73,10 @@ git clone https://github.com/midudev/subvid.app.git
 cd subvid.app
 
 # Install dependencies
-pnpm install
+bun install
 
 # Start the dev server (http://localhost:4321)
-pnpm dev
+bun run dev
 ```
 
 No environment variables or external services are required for local development.
@@ -85,10 +85,10 @@ No environment variables or external services are required for local development
 
 | Command | Description |
 | --- | --- |
-| `pnpm dev` | Start Astro dev server at `localhost:4321` |
-| `pnpm build` | Build the Worker and assets in `.cloudflare/output/` |
-| `pnpm preview` | Preview the production build locally |
-| `pnpm run deploy` | Build and deploy to Cloudflare Workers |
+| `bun run dev` | Start Astro dev server at `localhost:4321` |
+| `bun run build` | Build the Worker and assets in `.cloudflare/output/` |
+| `bun run preview` | Preview the production build locally |
+| `bun run deploy` | Build and deploy to Cloudflare Workers |
 | `bun check` / `bun lint --all` | Check TypeScript and lint the source |
 | `bun test` | Run offline tests. Build first to include generated pages. |
 | `bun scripts/benchmark-whisper.mjs --long` | Compare native CPU inference on the included demos with FFmpeg and real model weights. See [the benchmark notes](WHISPER_FIX.md). |
@@ -136,7 +136,7 @@ The app is a multi-stage SPA embedded in static Astro pages. Server-rendered cop
 Cloudflare Workers serves the static assets and routes requests through the `subvid-app` Worker. Both local deployment and Workers Builds use `cloudflare.config.ts` and the `cf` CLI.
 
 ```sh
-pnpm run deploy
+bun run deploy
 ```
 
 You need a [Cloudflare account](https://dash.cloudflare.com) and `cf` authenticated (`cf auth login`).
