@@ -9,6 +9,7 @@
   },
   "scripts": {
     "dev": "astro dev",
+    "test": "bun test --parallel=3 --parallel-delay=0",
     "build": "astro build",
     "preview": "astro preview",
     "astro": "astro",

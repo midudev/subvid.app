@@ -90,7 +90,7 @@ No environment variables or external services are required for local development
 | `pnpm preview` | Preview the production build locally |
 | `pnpm run deploy` | Build and deploy to Cloudflare Workers |
 | `bun check` / `bun lint --all` | Check TypeScript and lint the source |
-| `bun test` | Run offline tests. Build first to include generated pages. |
+| `bun run test` | Run offline tests. Build first to include generated pages. |
 | `bun scripts/benchmark-whisper.mjs --long` | Compare native CPU inference on the included demos with FFmpeg and real model weights. See [the benchmark notes](WHISPER_FIX.md). |
 
 ## Project structure
